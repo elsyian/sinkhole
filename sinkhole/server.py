@@ -1,9 +1,11 @@
 """UDP and TCP DNS listeners.
 
-UDP datagrams are handed to a bounded thread pool (so a flood of slow
-upstream lookups cannot spawn unbounded threads on a Pi). TCP connections get
-a thread each, with an idle timeout, and may carry several length-prefixed
-queries (RFC 7766).
+UDP datagrams are handed to a fixed-size thread pool, and the number of
+datagrams waiting for a worker is capped too: when the Pi is saturated (a
+flood, or every upstream timing out) new packets are dropped instead of
+queueing without limit. TCP connections get a thread each, with an idle
+timeout and a cap on concurrent connections, and may carry several
+length-prefixed queries (RFC 7766).
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ log = logging.getLogger(__name__)
 
 TCP_IDLE_TIMEOUT = 10.0
 MAX_UDP_PACKET = 4096
+UDP_BACKLOG_PER_WORKER = 8
+MAX_TCP_CONNECTIONS = 64
 
 
 def _client_ip(address: tuple[Any, ...]) -> str:
@@ -55,20 +59,37 @@ class _UDPHandler(socketserver.BaseRequestHandler):
 class _PooledUDPServer(socketserver.UDPServer):
     max_packet_size = MAX_UDP_PACKET
 
-    def __init__(self, address: tuple[str, int], sinkhole: Sinkhole, workers: int):
+    def __init__(
+        self,
+        address: tuple[str, int],
+        sinkhole: Sinkhole,
+        workers: int,
+        backlog: int | None = None,
+    ):
         self.address_family = _family(address[0])
         self.sinkhole = sinkhole
         self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dns-udp")
+        # Packets being handled or waiting for a worker.
+        self._slots = threading.BoundedSemaphore(backlog or workers * UDP_BACKLOG_PER_WORKER)
+        self.dropped = 0
         super().__init__(address, _UDPHandler)
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        self.pool.submit(self._work, request, client_address)
+        if not self._slots.acquire(blocking=False):
+            self.dropped += 1
+            return
+        try:
+            self.pool.submit(self._work, request, client_address)
+        except RuntimeError:  # pool already shut down
+            self._slots.release()
 
     def _work(self, request: Any, client_address: Any) -> None:
         try:
             self.finish_request(request, client_address)
-        except Exception:  # noqa: BLE001 - one bad packet must never kill the server
+        except Exception:  # one bad packet must never kill the server
             log.exception("error handling UDP query from %s", client_address)
+        finally:
+            self._slots.release()
 
     def server_close(self) -> None:
         super().server_close()
@@ -104,10 +125,34 @@ class _TCPServer(socketserver.ThreadingTCPServer):
     # SO_REUSEADDR means "let others steal this port" on Windows; only use it elsewhere.
     allow_reuse_address = sys.platform != "win32"
 
-    def __init__(self, address: tuple[str, int], sinkhole: Sinkhole):
+    def __init__(
+        self,
+        address: tuple[str, int],
+        sinkhole: Sinkhole,
+        max_connections: int = MAX_TCP_CONNECTIONS,
+    ):
         self.address_family = _family(address[0])
         self.sinkhole = sinkhole
+        self._slots = threading.BoundedSemaphore(max_connections)
+        self.rejected = 0
         super().__init__(address, _TCPHandler)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.rejected += 1
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 class DNSServer:
