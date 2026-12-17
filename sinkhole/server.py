@@ -1,0 +1,158 @@
+"""UDP and TCP DNS listeners.
+
+UDP datagrams are handed to a bounded thread pool (so a flood of slow
+upstream lookups cannot spawn unbounded threads on a Pi). TCP connections get
+a thread each, with an idle timeout, and may carry several length-prefixed
+queries (RFC 7766).
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import socket
+import socketserver
+import struct
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from typing import List, Optional, Tuple
+
+from .resolver import Sinkhole
+
+log = logging.getLogger(__name__)
+
+TCP_IDLE_TIMEOUT = 10.0
+MAX_UDP_PACKET = 4096
+
+
+def _client_ip(address: Tuple) -> str:
+    """Normalise ``::ffff:192.0.2.1`` to ``192.0.2.1``."""
+    host = address[0]
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    return str(ip)
+
+
+def _family(host: str) -> int:
+    return socket.AF_INET6 if ":" in host else socket.AF_INET
+
+
+class _UDPHandler(socketserver.BaseRequestHandler):
+    server: "_PooledUDPServer"
+
+    def handle(self) -> None:
+        data, sock = self.request
+        response = self.server.sinkhole.handle(data, _client_ip(self.client_address), "udp")
+        if response:
+            sock.sendto(response, self.client_address)
+
+
+class _PooledUDPServer(socketserver.UDPServer):
+    max_packet_size = MAX_UDP_PACKET
+
+    def __init__(self, address: Tuple[str, int], sinkhole: Sinkhole, workers: int):
+        self.address_family = _family(address[0])
+        self.sinkhole = sinkhole
+        self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dns-udp")
+        super().__init__(address, _UDPHandler)
+
+    def process_request(self, request, client_address) -> None:  # type: ignore[override]
+        self.pool.submit(self._work, request, client_address)
+
+    def _work(self, request, client_address) -> None:
+        try:
+            self.finish_request(request, client_address)
+        except Exception:  # noqa: BLE001 - one bad packet must never kill the server
+            log.exception("error handling UDP query from %s", client_address)
+
+    def server_close(self) -> None:
+        super().server_close()
+        self.pool.shutdown(wait=False)
+
+
+class _TCPHandler(socketserver.StreamRequestHandler):
+    server: "_TCPServer"
+    timeout = TCP_IDLE_TIMEOUT
+
+    def handle(self) -> None:
+        client = _client_ip(self.client_address)
+        try:
+            while True:
+                prefix = self.rfile.read(2)
+                if len(prefix) < 2:
+                    return
+                (length,) = struct.unpack("!H", prefix)
+                data = self.rfile.read(length)
+                if len(data) < length:
+                    return
+                response = self.server.sinkhole.handle(data, client, "tcp")
+                if response is None:
+                    return
+                self.wfile.write(struct.pack("!H", len(response)) + response)
+                self.wfile.flush()
+        except (socket.timeout, ConnectionError):
+            return
+
+
+class _TCPServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    # SO_REUSEADDR means "let others steal this port" on Windows; only use it elsewhere.
+    allow_reuse_address = sys.platform != "win32"
+
+    def __init__(self, address: Tuple[str, int], sinkhole: Sinkhole):
+        self.address_family = _family(address[0])
+        self.sinkhole = sinkhole
+        super().__init__(address, _TCPHandler)
+
+
+class DNSServer:
+    """Runs the UDP (and optionally TCP) listeners in background threads."""
+
+    def __init__(self, sinkhole: Sinkhole, bind: str = "0.0.0.0", port: int = 53,
+                 tcp: bool = True, workers: int = 32) -> None:
+        self.sinkhole = sinkhole
+        self.bind = bind
+        self.port = port
+        self.tcp_enabled = tcp
+        self.workers = workers
+        self._udp: Optional[_PooledUDPServer] = None
+        self._tcp: Optional[_TCPServer] = None
+        self._threads: List[threading.Thread] = []
+
+    @property
+    def address(self) -> Tuple[str, int]:
+        """The bound UDP address (useful when ``port=0`` picked an ephemeral port)."""
+        if self._udp is None:
+            raise RuntimeError("server not started")
+        host, port = self._udp.server_address[:2]
+        return host, port
+
+    def start(self) -> None:
+        self._udp = _PooledUDPServer((self.bind, self.port), self.sinkhole, self.workers)
+        port = self._udp.server_address[1]
+        if self.tcp_enabled:
+            try:
+                self._tcp = _TCPServer((self.bind, port), self.sinkhole)
+            except OSError:
+                self._udp.server_close()
+                raise
+        for srv, name in ((self._udp, "dns-udp"), (self._tcp, "dns-tcp")):
+            if srv is not None:
+                t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.2}, name=name, daemon=True)
+                t.start()
+                self._threads.append(t)
+        log.info("DNS listening on %s:%d (udp%s)", self.bind, port, "+tcp" if self._tcp else "")
+
+    def stop(self) -> None:
+        for srv in (self._udp, self._tcp):
+            if srv is not None:
+                srv.shutdown()
+                srv.server_close()
+        for t in self._threads:
+            t.join(timeout=5)
+        self._threads.clear()
