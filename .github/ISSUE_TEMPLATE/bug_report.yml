@@ -1,0 +1,54 @@
+name: Bug report
+description: Something in sinkhole does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+        **Security issues:** please do not open a public issue. Use
+        [private vulnerability reporting](https://github.com/elsyian/sinkhole/security/advisories/new) instead (see SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Commands, `sinkhole check` / `sinkhole query` output, the relevant part of your config (remove admin_token and anything private).
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: sinkhole version
+      description: Output of `sinkhole --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is it installed?
+      options:
+        - Raspberry Pi installer (deploy/install.sh)
+        - Docker / Docker Compose
+        - pip / from a git checkout
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and Python version
+      placeholder: Raspberry Pi OS Bookworm, Python 3.11
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: e.g. `journalctl -u sinkhole -n 50` or `docker logs sinkhole`.
+      render: text
