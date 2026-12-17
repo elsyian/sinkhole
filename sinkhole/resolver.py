@@ -31,9 +31,13 @@ from .detector import Alert, SuspicionDetector
 from .dnspacket import (
     RCODE_FORMERR,
     RCODE_NOTIMP,
+    RCODE_NXDOMAIN,
+    RCODE_REFUSED,
     RCODE_SERVFAIL,
+    TYPE_ANY,
     DNSParseError,
     Message,
+    any_response,
     blocked_response,
     edns_payload_size,
     error_response,
@@ -42,11 +46,21 @@ from .dnspacket import (
     qtype_name,
     truncate_response,
 )
+from .guard import ClientACL, RateLimiter
 from .policy import ANY_CLIENT, Policy, Verdict
-from .querylog import BLOCKED, CACHED, FAILED, FORWARDED, QueryLog, QueryRecord
+from .querylog import BLOCKED, CACHED, FAILED, FORWARDED, REFUSED, QueryLog, QueryRecord
 from .upstream import Forwarder, Upstream, UpstreamError
 
 log = logging.getLogger(__name__)
+
+# Firefox checks this name before enabling DNS-over-HTTPS by default; an
+# NXDOMAIN answer tells it the network wants DoH off. See docs/WRITEUP.md.
+DOH_CANARY = "use-application-dns.net"
+DOH_CANARY_REASON = "DoH canary: NXDOMAIN asks browsers to keep using this resolver"
+
+# Upper bound on names the detector may auto-block, so a stream of random
+# names cannot grow memory without limit.
+MAX_DYNAMIC_BLOCKS = 10_000
 
 USER_ALLOW_SOURCE = "user-allow"
 USER_BLOCK_SOURCE = "user-block"
@@ -76,6 +90,8 @@ class Sinkhole:
             negative_ttl=config.dns.negative_ttl,
         )
         self.detector = SuspicionDetector(config.detector, clock=clock)
+        self.acl = ClientACL(config.dns.allowed_clients)
+        self.limiter = RateLimiter(config.dns.rate_limit_qps, config.dns.rate_limit_burst)
         self.policy = Policy(BlocklistManager(), {}, config.quiet_hours, now)
         self.missing_lists: list[str] = []
         self.started_at = clock()
@@ -213,14 +229,37 @@ class Sinkhole:
         if self.querylog is not None:
             self.querylog.log_alert(alert)
 
-    @staticmethod
-    def _fit(response: bytes, query: Message, transport: str) -> bytes:
-        if transport == "udp" and len(response) > edns_payload_size(query):
+    def _fit(self, response: bytes, query: Message, transport: str) -> bytes:
+        """Truncate UDP answers larger than the client (and our cap) allow."""
+        limit = edns_payload_size(query, self.config.dns.max_udp_payload)
+        if transport == "udp" and len(response) > limit:
             return truncate_response(response)
         return response
 
+    def _auto_block(self, qname: str) -> bool:
+        if len(self.policy.dynamic) >= MAX_DYNAMIC_BLOCKS:
+            log.warning(
+                "detector auto-block list is full (%d); not blocking %s", MAX_DYNAMIC_BLOCKS, qname
+            )
+            return False
+        self.policy.dynamic.add(qname, "detector")
+        return True
+
+    @staticmethod
+    def is_doh_canary(qname: str) -> bool:
+        return qname == DOH_CANARY or qname.endswith("." + DOH_CANARY)
+
     def handle(self, data: bytes, client: str, transport: str = "udp") -> bytes | None:
-        """Answer one query. Returns the response bytes, or ``None`` to stay silent."""
+        """Answer one query. Returns the response bytes, or ``None`` to stay silent.
+
+        Order matters: the client ACL and the rate limiter run before the
+        packet is even parsed, so strangers and floods cost almost nothing.
+        """
+        if not self.acl.allows(client):
+            log.debug("refused query from %s (not in allowed_clients)", client)
+            return error_response(data, RCODE_REFUSED)
+        if not self.limiter.allow(client):
+            return None  # silently drop: replying would feed a reflection flood
         try:
             query = parse_message(data)
         except DNSParseError as exc:
@@ -235,14 +274,21 @@ class Sinkhole:
 
         q = query.questions[0]
         qname = q.name.lower()
+        dns = self.config.dns
+        if q.qtype == TYPE_ANY and dns.refuse_any:
+            self._log(client, qname, q.qtype, REFUSED, "ANY query (RFC 8482 minimal answer)")
+            return any_response(query, dns.block_ttl)
+        if dns.doh_canary and self.is_doh_canary(qname):
+            self._log(client, qname, q.qtype, BLOCKED, DOH_CANARY_REASON)
+            return make_response(query, RCODE_NXDOMAIN).to_bytes()
+
         verdict = self.policy.decide(client, qname)
 
         if not verdict.blocked and verdict.stage != "allowlist":
             alert = self.detector.observe(client, qname)
             if alert is not None:
                 self._record_alert(alert)
-                if self.config.detector.auto_block:
-                    self.policy.dynamic.add(qname, "detector")
+                if self.config.detector.auto_block and self._auto_block(qname):
                     verdict = Verdict(
                         True,
                         f"auto-blocked by detector: {alert.detail}",
@@ -287,10 +333,15 @@ class Sinkhole:
     ) -> dict[str, Any]:
         """Explain how ``domain`` would be handled for ``client`` (used by ``sinkhole check``)."""
         norm = normalize_domain(domain) or domain.strip().lower().rstrip(".")
-        verdict = self.policy.decide(client, norm, now)
+        if self.config.dns.doh_canary and self.is_doh_canary(norm):
+            verdict = Verdict(True, DOH_CANARY_REASON, "doh-canary", DOH_CANARY, "built-in")
+        else:
+            verdict = self.policy.decide(client, norm, now)
         finding = self.detector.analyse_name(norm)
         lists = self.policy.lists
-        if verdict.blocked:
+        if verdict.stage == "doh-canary":
+            answer = "NXDOMAIN"
+        elif verdict.blocked:
             if self.config.dns.block_mode == "nxdomain":
                 answer = "NXDOMAIN"
             else:
@@ -329,6 +380,11 @@ class Sinkhole:
             "block_mode": self.config.dns.block_mode,
             "upstreams": list(self.config.dns.upstreams),
             "cache": self.cache.stats(),
+            "abuse": {
+                "refused_clients": self.acl.refused,
+                "rate_limited": self.limiter.limited,
+                "upstream_rejected": self.forwarder.rejected,
+            },
             "missing_lists": list(self.missing_lists),
             "lists": [
                 {

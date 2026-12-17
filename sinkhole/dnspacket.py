@@ -63,6 +63,7 @@ TYPE_NS = 2
 TYPE_CNAME = 5
 TYPE_SOA = 6
 TYPE_PTR = 12
+TYPE_HINFO = 13
 TYPE_MX = 15
 TYPE_TXT = 16
 TYPE_AAAA = 28
@@ -78,6 +79,7 @@ QTYPE_NAMES: dict[int, str] = {
     TYPE_CNAME: "CNAME",
     TYPE_SOA: "SOA",
     TYPE_PTR: "PTR",
+    TYPE_HINFO: "HINFO",
     TYPE_MX: "MX",
     TYPE_TXT: "TXT",
     TYPE_AAAA: "AAAA",
@@ -419,6 +421,21 @@ def blocked_response(query: Message, mode: str, ttl: int) -> bytes:
     return make_response(query, RCODE_NOERROR, answers, authoritative=True).to_bytes()
 
 
+def any_response(query: Message, ttl: int) -> bytes:
+    """Minimal answer to an ANY query, as recommended by RFC 8482.
+
+    ANY answers can be huge, which makes them a favourite for reflection
+    attacks. Instead we return a single synthesised HINFO record whose CPU
+    field is ``"RFC8482"`` and whose OS field is empty.
+    """
+    q = query.question
+    if q is None:
+        return make_response(query, RCODE_FORMERR).to_bytes()
+    rdata = bytes([7]) + b"RFC8482" + bytes([0])
+    hinfo = ResourceRecord(q.name, TYPE_HINFO, q.qclass, ttl, rdata)
+    return make_response(query, RCODE_NOERROR, [hinfo]).to_bytes()
+
+
 def error_response(data: bytes, rcode: int) -> bytes | None:
     """Build an error reply from a raw (possibly malformed) query.
 
@@ -495,11 +512,11 @@ def cacheable_ttl(message: Message) -> int | None:
     return None
 
 
-def edns_payload_size(message: Message) -> int:
-    """The client's advertised UDP payload size (512 without EDNS)."""
+def edns_payload_size(message: Message, cap: int = 65535) -> int:
+    """The client's advertised UDP payload size (512 without EDNS), at most ``cap``."""
     for rr in message.additionals:
         if rr.rtype == TYPE_OPT:
-            return max(DEFAULT_UDP_PAYLOAD, min(rr.rclass, 65535))
+            return max(DEFAULT_UDP_PAYLOAD, min(rr.rclass, cap))
     return DEFAULT_UDP_PAYLOAD
 
 

@@ -50,6 +50,7 @@ FORWARDED = "forwarded"
 CACHED = "cached"
 BLOCKED = "blocked"
 FAILED = "failed"
+REFUSED = "refused"
 
 
 @dataclass

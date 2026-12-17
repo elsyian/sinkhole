@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .detector import DEFAULT_IGNORE_SUFFIXES, DEFAULT_SUSPICIOUS_TLDS, DetectorSettings
+from .guard import DEFAULT_ALLOWED_CLIENTS, parse_networks
 from .schedule import QuietHoursRule
 from .tomlcompat import TomlError, loads
 from .upstream import Upstream
@@ -46,6 +47,14 @@ class DNSSettings:
     cache_min_ttl: int = 0
     negative_ttl: int = 300
     workers: int = 32
+    # Abuse limits. Only these client networks get answers (others: REFUSED),
+    # so the server is not an open resolver even when bound to 0.0.0.0.
+    allowed_clients: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOWED_CLIENTS))
+    rate_limit_qps: float = 50.0  # sustained queries/second per client; 0 disables
+    rate_limit_burst: int = 200
+    max_udp_payload: int = 1232  # cap on UDP answers, whatever EDNS the client advertises
+    refuse_any: bool = True  # answer ANY with a minimal RFC 8482 response
+    doh_canary: bool = True  # NXDOMAIN for use-application-dns.net (Firefox turns off DoH)
 
 
 @dataclass
@@ -135,6 +144,29 @@ def _fill(cls: Any, data: dict[str, Any], section: str) -> Any:
     return cls(**kwargs)
 
 
+def _check_ranges(cfg: Config) -> None:
+    """Reject numbers that would crash or silently disable something important."""
+    dns = cfg.dns
+    checks: list[tuple[bool, str]] = [
+        (dns.workers >= 1, "[dns] workers must be at least 1"),
+        (dns.block_ttl >= 0, "[dns] block_ttl must be >= 0"),
+        (dns.cache_size >= 0, "[dns] cache_size must be >= 0"),
+        (
+            0 <= dns.cache_min_ttl <= dns.cache_max_ttl,
+            "[dns] need 0 <= cache_min_ttl <= cache_max_ttl",
+        ),
+        (dns.negative_ttl >= 0, "[dns] negative_ttl must be >= 0"),
+        (dns.upstream_timeout > 0, "[dns] upstream_timeout must be > 0"),
+        (dns.rate_limit_qps >= 0, "[dns] rate_limit_qps must be >= 0"),
+        (dns.rate_limit_burst >= 1, "[dns] rate_limit_burst must be >= 1"),
+        (512 <= dns.max_udp_payload <= 4096, "[dns] max_udp_payload must be 512..4096"),
+        (cfg.log.retention_days >= 0, "[log] retention_days must be >= 0"),
+    ]
+    for ok, message in checks:
+        if not ok:
+            raise ConfigError(message)
+
+
 def parse_config(data: dict[str, Any], base_dir: Path, source_path: Path | None = None) -> Config:
     """Build a :class:`Config` from an already-parsed TOML dict."""
     allowed_top = {
@@ -177,6 +209,13 @@ def parse_config(data: dict[str, Any], base_dir: Path, source_path: Path | None 
     for port, name in ((cfg.dns.port, "dns"), (cfg.dashboard.port, "dashboard")):
         if not 0 <= port <= 65535:
             raise ConfigError(f"[{name}] port out of range")
+    _check_ranges(cfg)
+    try:
+        parse_networks(cfg.dns.allowed_clients)
+    except ValueError as exc:
+        raise ConfigError(f"[dns] allowed_clients: {exc}") from exc
+    if not cfg.dns.allowed_clients:
+        raise ConfigError("[dns] allowed_clients must not be empty (nobody could use the resolver)")
 
     seen_names = set()
     for item in data.get("blocklist", []):

@@ -20,6 +20,18 @@ cache_max_ttl = 86400
 negative_ttl = 300
 workers = 32
 
+# Abuse limits. Binding to 0.0.0.0 is fine: only these networks get answers
+# (everyone else gets REFUSED), so this is never an open resolver.
+allowed_clients = [
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",   # loopback + RFC 1918
+    "::1/128", "fc00::/7", "fe80::/10",                                # IPv6 loopback, ULA, link-local
+]
+rate_limit_qps = 50        # sustained queries/second per client (0 = off); excess is dropped
+rate_limit_burst = 200     # short bursts allowed on top (a page load can fire dozens)
+max_udp_payload = 1232     # largest UDP answer, whatever the client advertises (DNS Flag Day 2020)
+refuse_any = true          # ANY gets a tiny RFC 8482 answer instead of everything
+doh_canary = true          # NXDOMAIN for use-application-dns.net so Firefox keeps DoH off
+
 [dashboard]
 enabled = true
 bind = "127.0.0.1"         # set to the Pi's LAN IP (or 0.0.0.0) to reach it from other devices
