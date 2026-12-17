@@ -48,6 +48,7 @@ log_queries = true
 [detector]
 enabled = true
 entropy_threshold = 3.5    # bits per character
+max_vowel_ratio = 0.3      # ...and at most this share of vowels (random strings have few)
 min_label_length = 12
 long_label_length = 40
 burst_window_seconds = 60

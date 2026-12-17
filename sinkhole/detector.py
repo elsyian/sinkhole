@@ -6,7 +6,10 @@ look. Each signal adds to a score and an alert fires once the score reaches
 ``alert_score``:
 
 * **high entropy** (+2): a long label whose characters look random, as
-  produced by domain generation algorithms (``xj4k2qv9zpl0w.info``).
+  produced by domain generation algorithms (``xj4k2qv9zpl0w.info``). Random
+  strings over ``[a-z0-9]`` are also short of vowels, while hyphenated
+  English (``use-application-dns``) has plenty, so a label must have both
+  high entropy and a low vowel ratio.
 * **very long label** (+1): labels near the 63-octet limit are typical of DNS
   tunnelling / exfiltration.
 * **unusual TLD** (+1): TLDs that are cheap and disproportionately abused.
@@ -72,6 +75,17 @@ def shannon_entropy(text: str) -> float:
     return -sum((n / total) * math.log2(n / total) for n in counts.values())
 
 
+VOWELS = frozenset("aeiou")
+
+
+def vowel_ratio(text: str) -> float:
+    """Share of vowels among the letters of ``text`` (1.0 if it has no letters)."""
+    letters = [c for c in text.lower() if c.isalpha()]
+    if not letters:
+        return 1.0
+    return sum(c in VOWELS for c in letters) / len(letters)
+
+
 def base_domain(name: str) -> str:
     """Approximate registrable domain: the last two labels.
 
@@ -99,6 +113,7 @@ class Alert:
 class DetectorSettings:
     enabled: bool = True
     entropy_threshold: float = 3.6
+    max_vowel_ratio: float = 0.3  # English text is ~40% vowels; random [a-z0-9] ~14%
     min_label_length: int = 12
     long_label_length: int = 40
     suspicious_tlds: Sequence[str] = DEFAULT_SUSPICIOUS_TLDS
@@ -152,7 +167,11 @@ class SuspicionDetector:
 
         worst = max(body, key=lambda lab: (len(lab) >= s.min_label_length, shannon_entropy(lab)))
         entropy = shannon_entropy(worst)
-        if len(worst) >= s.min_label_length and entropy >= s.entropy_threshold:
+        if (
+            len(worst) >= s.min_label_length
+            and entropy >= s.entropy_threshold
+            and vowel_ratio(worst) <= s.max_vowel_ratio
+        ):
             finding.score += 2
             finding.kinds.append("entropy")
             finding.reasons.append(f"label '{worst}' has high entropy ({entropy:.2f} bits/char)")

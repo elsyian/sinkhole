@@ -1,6 +1,12 @@
 import unittest
 
-from sinkhole.detector import DetectorSettings, SuspicionDetector, base_domain, shannon_entropy
+from sinkhole.detector import (
+    DetectorSettings,
+    SuspicionDetector,
+    base_domain,
+    shannon_entropy,
+    vowel_ratio,
+)
 
 
 class EntropyTests(unittest.TestCase):
@@ -16,6 +22,19 @@ class EntropyTests(unittest.TestCase):
     def test_base_domain(self) -> None:
         self.assertEqual(base_domain("a.b.Example.com."), "example.com")
         self.assertEqual(base_domain("localhost"), "localhost")
+
+
+class VowelRatioTests(unittest.TestCase):
+    def test_vowel_ratio(self) -> None:
+        self.assertEqual(vowel_ratio("x7k2qp9vmz4tlw8rj3n"), 0.0)
+        self.assertAlmostEqual(vowel_ratio("use-application-dns"), 7 / 17)
+        self.assertEqual(vowel_ratio("1234"), 1.0)
+
+    def test_hyphenated_words_are_not_dga(self) -> None:
+        det = SuspicionDetector(DetectorSettings(entropy_threshold=3.5))
+        for name in ("use-application-dns.net", "privacy-sandbox-attestations.example"):
+            self.assertNotIn("entropy", det.analyse_name(name).kinds, name)
+        self.assertIn("entropy", det.analyse_name("x7k2qp9vmz4tlw8rj3n.com").kinds)
 
 
 class DetectorTests(unittest.TestCase):

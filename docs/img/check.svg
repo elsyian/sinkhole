@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="758" height="441" viewBox="0 0 758 441" role="img" aria-label="sinkhole check">
+<style>text{font-family:ui-monospace,'Cascadia Mono','SFMono-Regular',Menlo,Consolas,monospace;font-size:14px;white-space:pre}</style>
+<rect width="758" height="441" rx="10" fill="#1e1e2e"/>
+<path d="M0 10a10 10 0 0 1 10-10h738a10 10 0 0 1 10 10v24H0z" fill="#181825"/>
+<circle cx="18" cy="17.0" r="6" fill="#f38ba8"/>
+<circle cx="38" cy="17.0" r="6" fill="#f9e2af"/>
+<circle cx="58" cy="17.0" r="6" fill="#a6e3a1"/>
+<text x="379.0" y="22.0" fill="#6c7086" text-anchor="middle">sinkhole check</text>
+<text x="18" y="52" xml:space="preserve"><tspan fill="#a6e3a1">$</tspan><tspan fill="#cdd6f4"> sinkhole check stats.doubleclick.net use-application-dns.net x7k2qp9vmz4tlw8rj3n.com</tspan></text>
+<text x="18" y="71" xml:space="preserve"><tspan fill="#cdd6f4">stats.doubleclick.net</tspan></text>
+<text x="18" y="90" xml:space="preserve"><tspan fill="#cdd6f4">  verdict  : BLOCKED (blocklist)</tspan></text>
+<text x="18" y="109" xml:space="preserve"><tspan fill="#cdd6f4">  reason   : matched rule &#x27;doubleclick.net&#x27; from list &#x27;sample-ads&#x27;</tspan></text>
+<text x="18" y="128" xml:space="preserve"><tspan fill="#cdd6f4">  answer   : A 0.0.0.0 / AAAA :: (NODATA for other types)</tspan></text>
+<text x="18" y="147" xml:space="preserve"><tspan fill="#cdd6f4">  detector : score 0 - nothing suspicious about the name itself</tspan></text>
+<text x="18" y="166" xml:space="preserve"><tspan fill="#cdd6f4">  lists    : 23 block rules, 3 allow rules loaded</tspan></text>
+<text x="18" y="185" xml:space="preserve"><tspan fill="#cdd6f4">use-application-dns.net</tspan></text>
+<text x="18" y="204" xml:space="preserve"><tspan fill="#cdd6f4">  verdict  : BLOCKED (doh-canary)</tspan></text>
+<text x="18" y="223" xml:space="preserve"><tspan fill="#cdd6f4">  reason   : DoH canary: NXDOMAIN asks browsers to keep using this resolver</tspan></text>
+<text x="18" y="242" xml:space="preserve"><tspan fill="#cdd6f4">  answer   : NXDOMAIN</tspan></text>
+<text x="18" y="261" xml:space="preserve"><tspan fill="#cdd6f4">  detector : score 2 - label &#x27;use-application-dns&#x27; has high entropy (3.62 bits/char)</tspan></text>
+<text x="18" y="280" xml:space="preserve"><tspan fill="#cdd6f4">  lists    : 23 block rules, 3 allow rules loaded</tspan></text>
+<text x="18" y="299" xml:space="preserve"><tspan fill="#cdd6f4">x7k2qp9vmz4tlw8rj3n.com</tspan></text>
+<text x="18" y="318" xml:space="preserve"><tspan fill="#cdd6f4">  verdict  : ALLOWED (default)</tspan></text>
+<text x="18" y="337" xml:space="preserve"><tspan fill="#cdd6f4">  reason   : not on any blocklist</tspan></text>
+<text x="18" y="356" xml:space="preserve"><tspan fill="#cdd6f4">  answer   : forwarded to 1.1.1.1, 9.9.9.9</tspan></text>
+<text x="18" y="375" xml:space="preserve"><tspan fill="#cdd6f4">  detector : score 2 - label &#x27;x7k2qp9vmz4tlw8rj3n&#x27; has high entropy (4.25 bits/char)</tspan></text>
+<text x="18" y="394" xml:space="preserve"><tspan fill="#cdd6f4">  lists    : 23 block rules, 3 allow rules loaded</tspan></text>
+<text x="18" y="413" xml:space="preserve"><tspan fill="#cdd6f4">(missing lists not loaded: stevenblack-unified - run `sinkhole update`)</tspan></text>
+</svg>
