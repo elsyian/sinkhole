@@ -1,0 +1,15 @@
+# Category: social media. Only blocked by [[quiet_hours]] rules.
+tiktok.com
+tiktokcdn.com
+tiktokv.com
+instagram.com
+cdninstagram.com
+snapchat.com
+sc-cdn.net
+facebook.com
+fbcdn.net
+x.com
+twitter.com
+twimg.com
+reddit.com
+redditmedia.com
