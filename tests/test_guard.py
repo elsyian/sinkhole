@@ -18,6 +18,7 @@ from sinkhole.dnspacket import (
     TYPE_HINFO,
     build_query,
     parse_message,
+    rdata_to_text,
 )
 from sinkhole.guard import DEFAULT_ALLOWED_CLIENTS, ClientACL, RateLimiter
 from sinkhole.resolver import Sinkhole
@@ -108,6 +109,7 @@ class ResolverGuardTests(unittest.TestCase):
         msg = parse_message(reply)
         self.assertEqual([rr.rtype for rr in msg.answers], [TYPE_HINFO])
         self.assertEqual(msg.answers[0].rdata, b"\x07RFC8482\x00")
+        self.assertEqual(rdata_to_text(msg.answers[0]), '"RFC8482" ""')
         self.assertLess(len(reply), 64)
 
     def test_doh_canary_is_nxdomain_even_in_null_mode(self) -> None:

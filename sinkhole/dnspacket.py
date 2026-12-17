@@ -538,7 +538,7 @@ def rdata_to_text(rr: ResourceRecord, packet: bytes | None = None) -> str:
             if pos + 20 <= len(packet):
                 serial, refresh, retry, expire, minimum = struct.unpack_from("!IIIII", packet, pos)
                 return f"{mname}. {rname}. {serial} {refresh} {retry} {expire} {minimum}"
-        if rr.rtype == TYPE_TXT:
+        if rr.rtype in (TYPE_TXT, TYPE_HINFO):
             parts, i = [], 0
             while i < len(rr.rdata):
                 n = rr.rdata[i]

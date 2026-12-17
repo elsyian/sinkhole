@@ -228,7 +228,7 @@ class QueryLog:
                 (since, top),
             ),
             "top_domains": self._all(
-                "SELECT qname, COUNT(*) AS n FROM queries WHERE ts >= ? AND action != 'blocked'"
+                "SELECT qname, COUNT(*) AS n FROM queries WHERE ts >= ? AND action IN ('forwarded', 'cached')"
                 " GROUP BY qname ORDER BY n DESC, qname LIMIT ?",
                 (since, top),
             ),

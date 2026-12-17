@@ -162,6 +162,7 @@ class QueryLogTests(unittest.TestCase):
             ("10.0.0.2", "ads.example.com", "blocked"),
             ("10.0.0.2", "www.example.org", "forwarded"),
             ("10.0.0.3", "www.example.org", "cached"),
+            ("10.0.0.3", "any.example.org", "refused"),
         ]
         for i, (client, qname, action) in enumerate(rows):
             log.log_query(
@@ -171,18 +172,20 @@ class QueryLogTests(unittest.TestCase):
         log.log_alert(
             Alert(now - 5, "10.0.0.3", "x7k2qp9vmz4tlw8rj3n.com", "entropy", "high entropy", 2)
         )
-        self.assertEqual(log.flush(), 6)
+        self.assertEqual(log.flush(), 7)
 
         s = log.summary(60, now=now)
-        self.assertEqual((s["total"], s["blocked"], s["blocked_pct"]), (4, 2, 50.0))
+        self.assertEqual((s["total"], s["blocked"], s["blocked_pct"]), (5, 2, 40.0))
+        # Refused queries are neither "blocked" nor "allowed".
+        self.assertEqual([r["qname"] for r in s["top_domains"]], ["www.example.org"])
         self.assertEqual(s["top_blocked"], [{"qname": "ads.example.com", "n": 2}])
         self.assertEqual(s["top_clients"][0], {"client": "10.0.0.2", "n": 3, "blocked": 2})
         self.assertEqual(s["alerts"][0]["kind"], "entropy")
-        self.assertEqual(sum(p["total"] for p in s["series"]), 4)
+        self.assertEqual(sum(p["total"] for p in s["series"]), 5)
         self.assertEqual(s["avg_upstream_ms"], 12.0)
 
         self.assertEqual(log.prune(7, now=now), 1)
-        self.assertEqual(len(log.recent_queries(100)), 4)
+        self.assertEqual(len(log.recent_queries(100)), 5)
         log.close()
 
 
