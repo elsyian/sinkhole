@@ -1,4 +1,4 @@
-"""TOML loading: ``tomllib`` on Python 3.11+, a small fallback parser on 3.9/3.10.
+"""TOML loading: ``tomllib`` on Python 3.11+, a small fallback parser on 3.10.
 
 The fallback supports the subset sinkhole's config uses: comments, ``[table]``
 and ``[[array.of.tables]]`` headers, dotted keys, basic and literal strings,
