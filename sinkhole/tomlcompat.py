@@ -146,9 +146,16 @@ class _ValueParser:
                     out.append(_ESCAPES[nxt])
                     self.pos += 2
                     continue
-                if nxt == "u":
-                    out.append(chr(int(self.text[self.pos + 2 : self.pos + 6], 16)))
-                    self.pos += 6
+                if nxt in ("u", "U"):
+                    width = 4 if nxt == "u" else 8
+                    digits = self.text[self.pos + 2 : self.pos + 2 + width]
+                    try:
+                        if len(digits) != width:
+                            raise ValueError(digits)
+                        out.append(chr(int(digits, 16)))
+                    except (ValueError, OverflowError):
+                        raise self.error(f"bad unicode escape \\{nxt}{digits}") from None
+                    self.pos += 2 + width
                     continue
                 raise self.error(f"bad escape \\{nxt}")
             out.append(ch)

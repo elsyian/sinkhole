@@ -119,7 +119,17 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual((doc["d"], doc["e"], doc["f"]), (1000, -2.5, True))
         self.assertEqual(doc["t"]["u"]["k"], "é\n")
         self.assertEqual(doc["arr"], [{"x": 1}, {"x": 2}])
-        for bad in ("a = {x = 1}", "a = 1\na = 2", "[broken", "a = nope", 'a = """x"""'):
+        self.assertEqual(mini_loads('a = "\\U0001F600"')["a"], "\U0001f600")
+        for bad in (
+            "a = {x = 1}",
+            "a = 1\na = 2",
+            "[broken",
+            "a = nope",
+            'a = """x"""',
+            'a = "\\uZZZZ"',
+            'a = "\\u12"',
+            'a = "\\UFFFFFFFF"',
+        ):
             with self.assertRaises(TomlError, msg=bad):
                 mini_loads(bad)
 

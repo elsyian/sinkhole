@@ -20,6 +20,7 @@ from . import __version__
 from .blocklist import ALLOW, BLOCK, BlocklistManager, update_lists
 from .config import Config, ConfigError, find_config, load_config
 from .dnspacket import (
+    CLASS_IN,
     RCODE_NAMES,
     DNSParseError,
     build_query,
@@ -31,7 +32,7 @@ from .dnspacket import (
 from .policy import ANY_CLIENT
 from .querylog import QueryLog
 from .resolver import Sinkhole
-from .upstream import Upstream, UpstreamError, recv_exact
+from .upstream import Upstream, UpstreamError, recv_exact, same_endpoint, validate_response
 
 log = logging.getLogger("sinkhole")
 
@@ -183,17 +184,33 @@ def cmd_update(args: argparse.Namespace) -> int:
 
 
 def _parse_at(value: str) -> datetime:
+    """``--at``: ``HH:MM`` (today) or an ISO datetime."""
     value = value.strip()
-    if len(value) <= 5:
-        hh, mm = value.split(":")
-        return datetime.now().replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
-    return datetime.fromisoformat(value)
+    try:
+        if len(value) <= 5:
+            hh, mm = value.split(":")
+            return datetime.now().replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+        return datetime.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"expected HH:MM or an ISO datetime, got {value!r}"
+        ) from None
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}")
+    return number
 
 
 def cmd_check(args: argparse.Namespace) -> int:
     cfg = _load(args)
     sinkhole = Sinkhole(cfg, querylog=None)
-    now = _parse_at(args.at) if args.at else None
+    now: datetime | None = args.at
     for domain in args.domain:
         info = sinkhole.explain(domain, args.client, now)
         if args.json:
@@ -297,10 +314,34 @@ def cmd_list_edit(args: argparse.Namespace) -> int:
 # -------------------------------------------------------------------- query
 
 
+def _udp_exchange(
+    server: Upstream, packet: bytes, txid: int, question: tuple[str, int, int], timeout: float
+) -> bytes:
+    """Send ``packet`` and wait for the matching reply, ignoring strays and spoofs."""
+    deadline = time.monotonic() + timeout
+    with socket.socket(server.family, socket.SOCK_DGRAM) as sock:
+        sock.connect((server.host, server.port))
+        sock.send(packet)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("timed out")
+            sock.settimeout(remaining)
+            data, peer = sock.recvfrom(65535)
+            if same_endpoint(peer, server) and validate_response(data, txid, question) is None:
+                return data
+
+
 def cmd_query(args: argparse.Namespace) -> int:
     """A tiny ``dig`` for testing the sinkhole from machines without one."""
-    server = Upstream.parse(args.server)
-    qtype = qtype_code(args.type)
+    try:
+        server = Upstream.parse(args.server)
+        qtype = qtype_code(args.type)
+        build_query(args.name, qtype)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    question = (args.name.lower().rstrip("."), qtype, CLASS_IN)
     use_tcp = args.tcp
     while True:
         txid = secrets.randbits(16)
@@ -315,10 +356,7 @@ def cmd_query(args: argparse.Namespace) -> int:
                     (length,) = struct.unpack("!H", recv_exact(sock, 2))
                     data = recv_exact(sock, length)
             else:
-                with socket.socket(server.family, socket.SOCK_DGRAM) as sock:
-                    sock.settimeout(args.timeout)
-                    sock.sendto(packet, (server.host, server.port))
-                    data, _ = sock.recvfrom(65535)
+                data = _udp_exchange(server, packet, txid, question, args.timeout)
         except (OSError, UpstreamError) as exc:
             print(f";; query to {server} failed: {exc}", file=sys.stderr)
             return 1
@@ -403,13 +441,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--client", default=ANY_CLIENT, help="evaluate as this client IP (for quiet-hours rules)"
     )
-    p.add_argument("--at", help="evaluate at this time: HH:MM today or ISO datetime")
+    p.add_argument(
+        "--at", type=_parse_at, help="evaluate at this time: HH:MM today or ISO datetime"
+    )
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("stats", help="summarise the query log")
-    p.add_argument("--minutes", type=int, default=60)
-    p.add_argument("--top", type=int, default=10)
+    p.add_argument("--minutes", type=_positive_int, default=60)
+    p.add_argument("--top", type=_positive_int, default=10)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_stats)
 

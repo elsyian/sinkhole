@@ -79,6 +79,31 @@ class CliTests(unittest.TestCase):
             code, out = self.run_cli("query", "big.test", "--server", up.spec, "--tcp")
             self.assertIn("via tcp", out)
 
+    def test_bad_arguments_exit_cleanly(self) -> None:
+        for argv in (
+            ("check", "x.com", "--at", "25:99"),
+            ("check", "x.com", "--at", "tomorrow"),
+            ("stats", "--minutes", "0"),
+            ("stats", "--top", "-3"),
+        ):
+            with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stderr(io.StringIO()):
+                self.run_cli(*argv)
+            self.assertEqual(ctx.exception.code, 2, argv)
+        self.assertEqual(self.run_cli("query", "x.com", "--server", "dns.google")[0], 2)
+        self.assertEqual(self.run_cli("query", "x.com", "--type", "BOGUS")[0], 2)
+
+    def test_query_ignores_forged_replies(self) -> None:
+        with FakeUpstream(spoof=True) as up:
+            code, out = self.run_cli("query", "www.example.org", "--server", up.spec)
+        self.assertEqual(code, 0)
+        self.assertIn("93.184.216.34", out)
+        self.assertNotIn("203.0.113.66", out)
+
+    def test_query_timeout(self) -> None:
+        with FakeUpstream(silent=True, tcp=False) as up:
+            code, _ = self.run_cli("query", "x.example", "--server", up.spec, "--timeout", "0.2")
+        self.assertEqual(code, 1)
+
     def test_bad_config(self) -> None:
         bad = Path(self.tmp.name) / "bad.toml"
         bad.write_text("[dns]\nblock_mode = 'maybe'\n", encoding="utf-8")
