@@ -25,6 +25,7 @@ DEFAULT_CONFIG_PATHS = (
     Path("config/sinkhole.toml"),
 )
 BLOCK_MODES = ("null", "nxdomain")
+MIN_TOKEN_LENGTH = 16
 
 
 class ConfigError(ValueError):
@@ -62,7 +63,12 @@ class DashboardSettings:
     enabled: bool = True
     bind: str = "127.0.0.1"
     port: int = 8053
+    # Required for every API call when set. Generate one with:
+    #   python -c "import secrets; print(secrets.token_urlsafe(24))"
     admin_token: str = ""
+    # Hostnames (besides IP literals and "localhost") the dashboard answers to,
+    # e.g. ["pi.lan"]. Anything else is refused to defeat DNS rebinding.
+    allowed_hosts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -161,6 +167,10 @@ def _check_ranges(cfg: Config) -> None:
         (dns.rate_limit_burst >= 1, "[dns] rate_limit_burst must be >= 1"),
         (512 <= dns.max_udp_payload <= 4096, "[dns] max_udp_payload must be 512..4096"),
         (cfg.log.retention_days >= 0, "[log] retention_days must be >= 0"),
+        (
+            not cfg.dashboard.admin_token or len(cfg.dashboard.admin_token) >= MIN_TOKEN_LENGTH,
+            f"[dashboard] admin_token must be at least {MIN_TOKEN_LENGTH} characters",
+        ),
     ]
     for ok, message in checks:
         if not ok:

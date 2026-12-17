@@ -36,7 +36,9 @@ doh_canary = true          # NXDOMAIN for use-application-dns.net so Firefox kee
 enabled = true
 bind = "127.0.0.1"         # set to the Pi's LAN IP (or 0.0.0.0) to reach it from other devices
 port = 8053
-admin_token = ""           # if set, allow/block from the dashboard needs ?token=<value> in the URL
+admin_token = ""           # if set (16+ chars), every API call needs it: open /?token=<value> once
+                           # generate: python -c "import secrets; print(secrets.token_urlsafe(24))"
+allowed_hosts = []         # extra hostnames for the dashboard, e.g. ["pi.lan"] (IPs always work)
 
 [log]
 database = "queries.db"    # relative to data_dir

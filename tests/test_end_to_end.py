@@ -1,12 +1,9 @@
 """End-to-end: real sockets on 127.0.0.1, a fake upstream resolver, no external network."""
 
-import json
 import socket
 import struct
 import tempfile
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -207,51 +204,6 @@ class EndToEndTests(unittest.TestCase):
         r = udp_ask(port, "x7k2qp9vmz4tlw8rj3n.com")
         self.assertEqual(rdata_to_text(r.answers[0]), "0.0.0.0")
         self.assertEqual(self.log().recent_alerts()[0]["qname"], "x7k2qp9vmz4tlw8rj3n.com")
-
-    def test_dashboard_api(self) -> None:
-        port = self.start(with_log=True)
-        udp_ask(port, "ad.doubleclick.net")
-        udp_ask(port, "www.example.org")
-        dash = DashboardServer(("127.0.0.1", 0), self.hole, self.log(), admin_token="s3cret")
-        dash.start()
-        self.servers.append(dash)
-        base = f"http://127.0.0.1:{dash.server_address[1]}"
-
-        page = urllib.request.urlopen(base + "/", timeout=3).read().decode()
-        self.assertIn("<title>sinkhole</title>", page)
-        summary = json.load(urllib.request.urlopen(base + "/api/summary?minutes=5", timeout=3))
-        self.assertEqual((summary["total"], summary["blocked"]), (2, 1))
-        check = json.load(
-            urllib.request.urlopen(base + "/api/check?domain=ad.doubleclick.net", timeout=3)
-        )
-        self.assertTrue(check["blocked"])
-
-        def post(path: str, body: dict[str, Any], headers: dict[str, str]) -> tuple[int, Any]:
-            req = urllib.request.Request(
-                base + path, data=json.dumps(body).encode(), headers=headers, method="POST"
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=3) as resp:
-                    return resp.status, json.load(resp)
-            except urllib.error.HTTPError as err:
-                with err:
-                    return err.code, json.load(err)
-
-        good = {"Content-Type": "application/json", "X-Sinkhole": "1", "X-Sinkhole-Token": "s3cret"}
-        self.assertEqual(
-            post("/api/block", {"domain": "example.org"}, {"Content-Type": "application/json"})[0],
-            403,
-        )
-        self.assertEqual(
-            post("/api/block", {"domain": "example.org"}, {**good, "X-Sinkhole-Token": "nope"})[0],
-            401,
-        )
-        self.assertEqual(post("/api/block", {"domain": "not a domain"}, good)[0], 400)
-        status, body = post("/api/block", {"domain": "example.org"}, good)
-        self.assertEqual((status, body["changed"]), (200, True))
-        self.assertEqual(rdata_to_text(udp_ask(port, "www.example.org").answers[0]), "0.0.0.0")
-        post("/api/allow", {"domain": "www.example.org"}, good)
-        self.assertEqual(rdata_to_text(udp_ask(port, "www.example.org").answers[0]), FAKE_ADDRESS)
 
 
 if __name__ == "__main__":

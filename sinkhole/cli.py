@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ipaddress
 import json
 import logging
 import secrets
@@ -37,6 +38,13 @@ log = logging.getLogger("sinkhole")
 
 def _load(args: argparse.Namespace) -> Config:
     return load_config(find_config(args.config))
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -88,9 +96,18 @@ def cmd_run(args: argparse.Namespace) -> int:
     if cfg.dashboard.enabled:
         try:
             dashboard = DashboardServer(
-                (cfg.dashboard.bind, cfg.dashboard.port), sinkhole, qlog, cfg.dashboard.admin_token
+                (cfg.dashboard.bind, cfg.dashboard.port),
+                sinkhole,
+                qlog,
+                cfg.dashboard.admin_token,
+                cfg.dashboard.allowed_hosts,
             )
             dashboard.start()
+            if not cfg.dashboard.admin_token and not _is_loopback(cfg.dashboard.bind):
+                log.warning(
+                    "dashboard is reachable from the network without an admin_token: "
+                    "anyone on the LAN can read the query log and change lists"
+                )
         except OSError as exc:
             log.error(
                 "dashboard disabled: cannot bind %s:%d: %s",

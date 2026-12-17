@@ -11,19 +11,35 @@ Endpoints::
     POST /api/allow  {"domain": "x", "remove": false}
     POST /api/block  {"domain": "x", "remove": false}
 
-POSTs must carry an ``X-Sinkhole: 1`` header. Browsers will not send a custom
-header cross-origin without a CORS preflight (which we never approve), so a
-random web page cannot make your browser allowlist a domain. If
-``admin_token`` is set, POSTs must also send ``X-Sinkhole-Token``.
+Security model (the dashboard can change what the whole network resolves):
+
+* **CSRF.** POSTs must be ``application/json`` and carry an ``X-Sinkhole: 1``
+  header. Browsers will not send either cross-origin without a CORS preflight,
+  which this server never approves. An ``Origin`` header, when present, must
+  match the ``Host`` the request was sent to.
+* **DNS rebinding.** A malicious site can point its own hostname at your Pi
+  and become "same-origin". Requests are therefore only served when the
+  ``Host`` header is an IP literal, ``localhost``, or a name listed in
+  ``[dashboard] allowed_hosts``.
+* **Authentication.** If ``admin_token`` is set, every ``/api/`` request
+  (reads included: the query log is sensitive) must send it in
+  ``X-Sinkhole-Token``. The page itself holds no data and loads without it;
+  open ``/?token=...`` once and the page keeps the token in session storage.
+* **XSS.** All data is inserted with ``textContent``, and a strict
+  Content-Security-Policy with a per-response nonce allows only the page's
+  own script and styles.
 """
 
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import logging
+import secrets
 import socket
 import threading
+from collections.abc import Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -38,13 +54,19 @@ log = logging.getLogger(__name__)
 
 MAX_BODY = 4096
 
+CSP = (
+    "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+    "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'"
+)
+
 PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sinkhole</title>
-<style>
+<style nonce="__NONCE__">
   :root { --bg:#0f1418; --panel:#171e24; --line:#25303a; --text:#d7e0e8; --muted:#7f8e9b;
           --accent:#4fb3a9; --block:#e0685a; --warn:#e3b341; }
   * { box-sizing:border-box; }
@@ -84,27 +106,39 @@ PAGE = r"""<!DOCTYPE html>
   <div class="card stat"><div class="l">Queries / min</div><div class="v" id="s-qpm">-</div></div>
   <div class="card stat"><div class="l">Cache hit rate</div><div class="v" id="s-cache">-</div></div>
 
-  <div class="card wide"><h2>Queries per minute <span style="color:var(--block)">(blocked in red)</span></h2><svg id="chart" preserveAspectRatio="none"></svg></div>
+  <div class="card wide"><h2>Queries per minute <span class="blocked">(blocked in red)</span></h2><svg id="chart" preserveAspectRatio="none"></svg></div>
 
   <div class="card third"><h2>Top blocked</h2><table id="t-blocked"></table></div>
   <div class="card third"><h2>Top clients</h2><table id="t-clients"></table></div>
   <div class="card third"><h2>Recent alerts</h2><table id="t-alerts"></table></div>
 
   <div class="card half"><h2>Allow / block a domain</h2>
-    <form id="f" onsubmit="return false">
+    <form id="f">
       <input id="domain" placeholder="ads.example.com" autocomplete="off">
-      <button type="button" onclick="check()">Check</button>
-      <button type="button" class="allow" onclick="edit('allow')">Allow</button>
-      <button type="button" class="block" onclick="edit('block')">Block</button>
+      <button type="button" id="b-check">Check</button>
+      <button type="button" class="allow" id="b-allow">Allow</button>
+      <button type="button" class="block" id="b-block">Block</button>
     </form>
     <div id="msg"></div>
   </div>
   <div class="card half"><h2>Live query log</h2><table id="t-log"></table></div>
 </main>
-<script>
+<script nonce="__NONCE__">
 "use strict";
 const $ = (id) => document.getElementById(id);
-const token = new URLSearchParams(location.search).get("token") || "";
+// Take ?token=... from the URL once, keep it for this tab only, and scrub it
+// from the address bar so it does not end up in history or screenshots.
+const urlToken = new URLSearchParams(location.search).get("token");
+if (urlToken) { sessionStorage.setItem("sinkhole-token", urlToken); history.replaceState(null, "", location.pathname); }
+const token = sessionStorage.getItem("sinkhole-token") || "";
+function api(path, opts) {
+  const o = opts || {};
+  o.headers = Object.assign({ "X-Sinkhole-Token": token }, o.headers || {});
+  return fetch(path, o).then((r) => {
+    if (r.status === 401) throw new Error("admin token required: open /?token=...");
+    return r.json();
+  });
+}
 
 function row(cells, cls) {
   const tr = document.createElement("tr");
@@ -143,9 +177,9 @@ function chart(series) {
 async function refresh() {
   try {
     const [sum, status, q] = await Promise.all([
-      fetch("/api/summary?minutes=60").then((r) => r.json()),
-      fetch("/api/status").then((r) => r.json()),
-      fetch("/api/queries?limit=25").then((r) => r.json()),
+      api("/api/summary?minutes=60"),
+      api("/api/status"),
+      api("/api/queries?limit=25"),
     ]);
     $("s-total").textContent = sum.total.toLocaleString();
     $("s-pct").textContent = sum.blocked_pct + "%";
@@ -157,29 +191,51 @@ async function refresh() {
     fill("t-clients", sum.top_clients.map((r) => row([r.client, r.n, { text: (r.blocked || 0) + " blk", cls: "blocked" }])), "no clients yet");
     fill("t-alerts", sum.alerts.map((a) => row([ago(a.ts), a.client, { text: a.qname, title: a.detail }], "alert")), "no alerts - good");
     fill("t-log", q.map((r) => row([ago(r.ts), r.client, { text: r.qname, title: r.reason || "" }, r.qtype, { text: r.action, cls: r.action }])), "no queries yet");
-  } catch (e) { $("meta").textContent = "dashboard API unreachable"; }
+  } catch (e) { $("meta").textContent = e.message.startsWith("admin token") ? e.message : "dashboard API unreachable"; }
 }
 async function check() {
   const d = $("domain").value.trim(); if (!d) return;
-  const r = await fetch("/api/check?domain=" + encodeURIComponent(d)).then((x) => x.json());
+  const r = await api("/api/check?domain=" + encodeURIComponent(d)).catch((e) => ({ error: e.message }));
   $("msg").textContent = r.error ? r.error : `${r.domain}: ${r.blocked ? "BLOCKED" : "allowed"} - ${r.reason}`;
 }
 async function edit(kind) {
   const d = $("domain").value.trim(); if (!d) return;
-  const r = await fetch("/api/" + kind, {
+  const r = await api("/api/" + kind, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Sinkhole": "1", "X-Sinkhole-Token": token },
+    headers: { "Content-Type": "application/json", "X-Sinkhole": "1" },
     body: JSON.stringify({ domain: d }),
-  }).then((x) => x.json());
+  }).catch((e) => ({ error: e.message }));
   $("msg").textContent = r.error ? "Error: " + r.error : `${r.domain} ${kind === "allow" ? "allowed" : "blocked"}${r.changed ? "" : " (already listed)"}`;
   refresh();
 }
+$("f").addEventListener("submit", (e) => { e.preventDefault(); check(); });
+$("b-check").addEventListener("click", check);
+$("b-allow").addEventListener("click", () => edit("allow"));
+$("b-block").addEventListener("click", () => edit("block"));
 refresh();
 setInterval(refresh, 5000);
 </script>
 </body>
 </html>
 """
+
+
+def split_host(host_header: str) -> str:
+    """``"[::1]:8053"`` -> ``"::1"``; ``"Pi.local:8053"`` -> ``"pi.local"``."""
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        return host[1 : host.find("]")] if "]" in host else ""
+    if host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    return host.rstrip(".")
+
+
+def same_origin(origin: str, host_header: str) -> bool:
+    """Whether a browser ``Origin`` header names the host the request was sent to."""
+    parsed = urlparse(origin.strip().lower())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    return parsed.netloc == host_header.strip().lower()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -190,7 +246,7 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:  # route access logs to logging
         log.debug("dashboard %s - " + fmt, self.client_address[0], *args)
 
-    def _send(self, status: int, body: bytes, content_type: str) -> None:
+    def _send(self, status: int, body: bytes, content_type: str, csp: str = "") -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -198,6 +254,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy", csp or "default-src 'none'; frame-ancestors 'none'"
+        )
         self.end_headers()
         self.wfile.write(body)
 
@@ -210,12 +270,46 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             return default
 
+    def _host_ok(self) -> bool:
+        """Defeat DNS rebinding: only answer for IP literals, localhost or allowed names."""
+        host = split_host(self.headers.get("Host", ""))
+        if not host:
+            return False
+        if host == "localhost" or host in self.server.allowed_hosts:
+            return True
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return True
+
+    def _token_ok(self) -> bool:
+        token = self.server.admin_token
+        if not token:
+            return True
+        offered = self.headers.get("X-Sinkhole-Token", "")
+        return hmac.compare_digest(offered.encode("utf-8"), token.encode("utf-8"))
+
+    def _guard(self, path: str) -> bool:
+        """Common checks for every request. Sends the error and returns False on failure."""
+        if not self._host_ok():
+            self._json({"error": "unexpected Host header"}, HTTPStatus.MISDIRECTED_REQUEST)
+            return False
+        if path.startswith("/api/") and not self._token_ok():
+            self._json({"error": "bad or missing admin token"}, HTTPStatus.UNAUTHORIZED)
+            return False
+        return True
+
     def do_GET(self) -> None:  # noqa: N802 - http.server naming
         url = urlparse(self.path)
+        if not self._guard(url.path):
+            return
         params = parse_qs(url.query)
         sinkhole, qlog = self.server.sinkhole, self.server.querylog
         if url.path == "/":
-            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            nonce = secrets.token_urlsafe(16)
+            page = PAGE.replace("__NONCE__", nonce).encode("utf-8")
+            self._send(200, page, "text/html; charset=utf-8", CSP.format(nonce=nonce))
         elif url.path == "/api/summary":
             minutes = self._int_param(params, "minutes", 60, 1, 24 * 60)
             self._json(qlog.summary(minutes) if qlog else {})
@@ -251,7 +345,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            data = {k: v[0] for k, v in parse_qs(raw.decode("utf-8", "replace")).items()}
+            return None, "body must be JSON"
         if not isinstance(data, dict):
             return None, "expected a JSON object"
         return data, None
@@ -261,15 +355,23 @@ class _Handler(BaseHTTPRequestHandler):
         # Read (bounded) body first: replying before consuming it makes some
         # TCP stacks reset the connection instead of delivering the error.
         data, err = self._read_body()
+        if not self._guard(url.path):
+            return
         if url.path not in ("/api/allow", "/api/block"):
             self._json({"error": "not found"}, 404)
             return
+        # CSRF: a custom header and a JSON content type both force a CORS
+        # preflight, which we never grant; and a cross-site Origin is refused.
         if self.headers.get("X-Sinkhole") != "1":
             self._json({"error": "missing X-Sinkhole header"}, HTTPStatus.FORBIDDEN)
             return
-        token = self.server.admin_token
-        if token and not hmac.compare_digest(self.headers.get("X-Sinkhole-Token", ""), token):
-            self._json({"error": "bad or missing admin token"}, HTTPStatus.UNAUTHORIZED)
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self._json({"error": "Content-Type must be application/json"}, HTTPStatus.FORBIDDEN)
+            return
+        origin = self.headers.get("Origin")
+        if origin is not None and not same_origin(origin, self.headers.get("Host", "")):
+            self._json({"error": "cross-origin request refused"}, HTTPStatus.FORBIDDEN)
             return
         if err or data is None:
             self._json({"error": err}, 400)
@@ -304,12 +406,14 @@ class DashboardServer(ThreadingHTTPServer):
         sinkhole: Sinkhole,
         querylog: QueryLog | None,
         admin_token: str = "",
+        allowed_hosts: Sequence[str] = (),
     ):
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         self.sinkhole = sinkhole
         self.querylog = querylog
         self.admin_token = admin_token
+        self.allowed_hosts = frozenset(h.strip().lower().rstrip(".") for h in allowed_hosts)
         super().__init__(address, _Handler)
         self._thread: threading.Thread | None = None
 
