@@ -28,6 +28,7 @@ TCP_IDLE_TIMEOUT = 10.0
 MAX_UDP_PACKET = 4096
 UDP_BACKLOG_PER_WORKER = 8
 MAX_TCP_CONNECTIONS = 64
+PORT_ZERO_ATTEMPTS = 20
 
 
 def _client_ip(address: tuple[Any, ...]) -> str:
@@ -183,15 +184,46 @@ class DNSServer:
         host, port = self._udp.server_address[:2]
         return str(host), int(port)
 
-    def start(self) -> None:
-        self._udp = _PooledUDPServer((self.bind, self.port), self.sinkhole, self.workers)
-        port = self._udp.server_address[1]
-        if self.tcp_enabled:
+    def _bind_ephemeral_pair(self) -> int:
+        """Bind UDP and TCP to the same OS-chosen port (``port=0``, used by tests).
+
+        A port that is free for one protocol is not always usable for the
+        other (Windows reserves different ranges per protocol), so alternate
+        which protocol picks the number and retry.
+        """
+        for attempt in range(PORT_ZERO_ATTEMPTS):
+            udp: _PooledUDPServer | None = None
+            tcp: _TCPServer | None = None
             try:
-                self._tcp = _TCPServer((self.bind, port), self.sinkhole)
+                if attempt % 2 == 0:
+                    udp = _PooledUDPServer((self.bind, 0), self.sinkhole, self.workers)
+                    tcp = _TCPServer((self.bind, int(udp.server_address[1])), self.sinkhole)
+                else:
+                    tcp = _TCPServer((self.bind, 0), self.sinkhole)
+                    udp = _PooledUDPServer(
+                        (self.bind, int(tcp.server_address[1])), self.sinkhole, self.workers
+                    )
             except OSError:
-                self._udp.server_close()
-                raise
+                for srv in (udp, tcp):
+                    if srv is not None:
+                        srv.server_close()
+                continue
+            self._udp, self._tcp = udp, tcp
+            return int(udp.server_address[1])
+        raise OSError("could not find an ephemeral port free for both UDP and TCP")
+
+    def start(self) -> None:
+        if self.port == 0 and self.tcp_enabled:
+            port = self._bind_ephemeral_pair()
+        else:
+            self._udp = _PooledUDPServer((self.bind, self.port), self.sinkhole, self.workers)
+            port = int(self._udp.server_address[1])
+            if self.tcp_enabled:
+                try:
+                    self._tcp = _TCPServer((self.bind, port), self.sinkhole)
+                except OSError:
+                    self._udp.server_close()
+                    raise
         for srv, name in ((self._udp, "dns-udp"), (self._tcp, "dns-tcp")):
             if srv is not None:
                 t = threading.Thread(
