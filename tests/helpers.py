@@ -66,6 +66,31 @@ def soa_record(zone: str) -> ResourceRecord:
     return ResourceRecord(zone, TYPE_SOA, 1, 900, rdata)
 
 
+def _bind_pair(tcp: bool) -> tuple[socket.socket, socket.socket | None]:
+    """Bind a UDP socket (and optionally a TCP one) to the same free port on 127.0.0.1.
+
+    A port the OS hands out for one protocol is not always usable for the
+    other (Windows reserves different ranges per protocol and raises
+    WinError 10013), so alternate which protocol picks the port and retry.
+    """
+    for attempt in range(50):
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        if not tcp:
+            udp.bind(("127.0.0.1", 0))
+            return udp, None
+        stream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        first, second = (udp, stream) if attempt % 2 == 0 else (stream, udp)
+        try:
+            first.bind(("127.0.0.1", 0))
+            second.bind(("127.0.0.1", first.getsockname()[1]))
+        except OSError:
+            udp.close()
+            stream.close()
+            continue
+        return udp, stream
+    raise OSError("could not find a port free for both UDP and TCP")
+
+
 class FakeUpstream:
     """A local UDP (+TCP) DNS server that answers everything with a fixed A record.
 
@@ -81,16 +106,13 @@ class FakeUpstream:
         self.spoof = spoof
         self.queries: list[str] = []
         self.sources: list[tuple[str, int]] = []
-        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp.bind(("127.0.0.1", 0))
-        self.udp.settimeout(0.1)
-        self.port = self.udp.getsockname()[1]
         self.tcp: socket.socket | None = None
-        if tcp:
-            self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.tcp.bind(("127.0.0.1", self.port))
+        self.udp, self.tcp = _bind_pair(tcp)
+        self.port = self.udp.getsockname()[1]
+        if self.tcp is not None:
             self.tcp.listen(5)
             self.tcp.settimeout(0.1)
+        self.udp.settimeout(0.1)
         self._stop = threading.Event()
         self._threads = [threading.Thread(target=self._serve_udp, daemon=True)]
         if self.tcp is not None:
