@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sinkhole"
+version = "0.4.0"
+description = "A dependency-free DNS sinkhole for home networks: blocks ads and trackers, flags suspicious lookups, runs happily on a Raspberry Pi."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Benjamin Norris" }]
+keywords = ["dns", "sinkhole", "adblock", "raspberry-pi", "network-security"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Environment :: No Input/Output (Daemon)",
+    "Topic :: Internet :: Name Service (DNS)",
+    "Topic :: Security",
+]
+dependencies = []
+
+[project.scripts]
+sinkhole = "sinkhole.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/elsyian/sinkhole"
+
+[tool.setuptools]
+packages = ["sinkhole"]
