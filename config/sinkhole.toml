@@ -1,0 +1,78 @@
+# sinkhole example configuration.
+#
+# Relative paths are resolved against the directory this file lives in, so
+# this file works from a git checkout. deploy/install.sh copies it to
+# /etc/sinkhole/sinkhole.toml and rewrites the paths for the Pi.
+
+# Where downloaded lists, your allow/block lists and the query log live.
+data_dir = "../data"
+
+[dns]
+bind = "0.0.0.0"           # all interfaces; use the Pi's LAN IP to be specific
+port = 53
+tcp = true                 # serve TCP too (needed for truncated/large answers)
+block_mode = "null"        # "null" = A 0.0.0.0 / AAAA ::   |   "nxdomain"
+block_ttl = 60
+upstreams = ["1.1.1.1", "9.9.9.9"]   # tried in order, with failover
+upstream_timeout = 2.0
+cache_size = 10000
+cache_max_ttl = 86400
+negative_ttl = 300
+workers = 32
+
+[dashboard]
+enabled = true
+bind = "127.0.0.1"         # set to the Pi's LAN IP (or 0.0.0.0) to reach it from other devices
+port = 8053
+admin_token = ""           # if set, allow/block from the dashboard needs ?token=<value> in the URL
+
+[log]
+database = "queries.db"    # relative to data_dir
+retention_days = 7
+log_queries = true
+
+[detector]
+enabled = true
+entropy_threshold = 3.5    # bits per character
+min_label_length = 12
+long_label_length = 40
+burst_window_seconds = 60
+burst_threshold = 40       # never-seen domains per client per window
+warmup_seconds = 300       # everything is "new" right after start-up
+auto_block = false         # true = sinkhole names that trigger an alert
+
+[allowlist]
+domains = [
+    "s.youtube.com",       # watch history breaks without it
+    "clients4.google.com",
+]
+
+# Local lists (shipped samples) ...
+[[blocklist]]
+name = "sample-ads"
+path = "../blocklists/sample-ads.hosts"
+
+[[blocklist]]
+name = "sample-trackers"
+path = "../blocklists/sample-trackers.txt"
+
+[[blocklist]]
+name = "sample-adblock"
+path = "../blocklists/sample-adblock.txt"
+
+# ... and downloadable ones (fetched by `sinkhole update`, cached in data_dir/lists).
+[[blocklist]]
+name = "stevenblack-unified"
+url = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+
+# Categories are only used by quiet-hours rules; they are not blocked otherwise.
+[categories]
+social = ["../blocklists/category-social.txt"]
+
+[[quiet_hours]]
+name = "kids-bedtime"
+clients = ["192.168.1.50", "192.168.1.51"]   # IPs or CIDRs, e.g. "192.168.1.48/29"
+category = "social"
+start = "21:00"
+end = "07:00"
+days = ["sun", "mon", "tue", "wed", "thu"]    # day the window starts on
