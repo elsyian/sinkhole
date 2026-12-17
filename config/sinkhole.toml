@@ -74,6 +74,12 @@ path = "../blocklists/sample-trackers.txt"
 name = "sample-adblock"
 path = "../blocklists/sample-adblock.txt"
 
+# Optional: block well-known DNS-over-HTTPS resolvers so browsers and apps fall
+# back to this sinkhole instead of bypassing it (see docs/WRITEUP.md).
+# [[blocklist]]
+# name = "doh-resolvers"
+# path = "../blocklists/doh-resolvers.txt"
+
 # ... and downloadable ones (fetched by `sinkhole update`, cached in data_dir/lists).
 [[blocklist]]
 name = "stevenblack-unified"

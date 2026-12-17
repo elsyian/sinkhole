@@ -1,0 +1,57 @@
+# Well-known public DNS-over-HTTPS / DNS-over-TLS resolver hostnames.
+#
+# Optional. Enable it as a [[blocklist]] in sinkhole.toml to stop browsers and
+# apps from quietly resolving names through an encrypted resolver that the
+# sinkhole never sees. When these names do not resolve, most clients fall back
+# to the system resolver (this sinkhole).
+#
+# Rules match subdomains too, so "cloudflare-dns.com" also covers
+# "mozilla.cloudflare-dns.com" and "security.cloudflare-dns.com".
+#
+# Limitations: this only stops clients that look the resolver up by name.
+# Clients that hard-code resolver IP addresses (e.g. https://1.1.1.1/dns-query)
+# need a firewall rule on the router; see docs/WRITEUP.md.
+#
+# Firefox's canary domain (use-application-dns.net) is handled separately and
+# always answered with NXDOMAIN while [dns] doh_canary = true.
+
+# Cloudflare
+cloudflare-dns.com
+one.one.one.one
+1dot1dot1dot1.cloudflare-dns.com
+# Google
+dns.google
+dns.google.com
+dns64.dns.google
+# Quad9
+dns.quad9.net
+dns9.quad9.net
+dns10.quad9.net
+dns11.quad9.net
+# OpenDNS / Cisco Umbrella
+doh.opendns.com
+doh.familyshield.opendns.com
+# AdGuard
+dns.adguard.com
+dns.adguard-dns.com
+dns-family.adguard.com
+unfiltered.adguard-dns.com
+# NextDNS
+dns.nextdns.io
+# Mullvad
+dns.mullvad.net
+adblock.dns.mullvad.net
+base.dns.mullvad.net
+# Control D
+freedns.controld.com
+dns.controld.com
+# CleanBrowsing
+doh.cleanbrowsing.org
+# DNS.SB
+doh.dns.sb
+# Comcast / Xfinity
+doh.xfinity.com
+# Apple iCloud Private Relay (it bypasses local DNS for Safari when enabled;
+# Apple documents that blocking these names makes devices fall back)
+mask.icloud.com
+mask-h2.icloud.com

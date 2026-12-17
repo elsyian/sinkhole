@@ -18,13 +18,24 @@ from sinkhole.blocklist import (
     update_lists,
 )
 
-from helpers import FIXTURES
+from helpers import BLOCKLISTS, FIXTURES
 
 
 def _hit(domains: DomainSet, name: str) -> RuleMatch:
     match = domains.match(name)
     assert match is not None, name
     return match
+
+
+class DoHListTests(unittest.TestCase):
+    def test_bundled_doh_list_parses_cleanly(self) -> None:
+        manager = BlocklistManager()
+        stats = manager.load_file(BLOCKLISTS / "doh-resolvers.txt", "doh-resolvers")
+        self.assertEqual(stats.skipped, 0)
+        self.assertGreaterEqual(stats.added, 20)
+        for name in ("mozilla.cloudflare-dns.com", "dns.google", "dns.quad9.net", "dns.nextdns.io"):
+            self.assertIsNotNone(manager.match_block(name), name)
+        self.assertIsNone(manager.match_block("google.com"))  # dns.google must not over-block
 
 
 class ParseTests(unittest.TestCase):
