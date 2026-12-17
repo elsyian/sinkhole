@@ -18,3 +18,10 @@ data/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Tooling caches and reports
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
