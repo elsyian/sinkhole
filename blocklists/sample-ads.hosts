@@ -1,0 +1,16 @@
+# Small sample ad list in hosts-file format.
+# Real deployments use much bigger lists via `sinkhole update`.
+127.0.0.1 localhost
+::1 localhost ip6-localhost ip6-loopback
+0.0.0.0 0.0.0.0
+
+0.0.0.0 doubleclick.net
+0.0.0.0 ad.doubleclick.net          # redundant: covered by doubleclick.net
+0.0.0.0 googleadservices.com
+0.0.0.0 pagead2.googlesyndication.com
+0.0.0.0 adservice.google.com
+0.0.0.0 ads.yahoo.com
+127.0.0.1 adnxs.com ib.adnxs.com
+0.0.0.0 ads.pubmatic.com
+0.0.0.0 adserver.example.net
+0.0.0.0 s.youtube.com               # allowlisted in the sample config

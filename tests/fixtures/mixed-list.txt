@@ -1,0 +1,21 @@
+# A deliberately messy list mixing all three supported formats.
+! adblock comment
+[Adblock Plus 2.0]
+
+0.0.0.0 hosts-one.example hosts-two.example   # trailing comment
+127.0.0.1	tabbed.example
+::1 localhost
+0.0.0.0 localhost.localdomain
+plain.example
+  Upper.Case.Example.
+*.wild.example
+||adblock.example^
+||adblock-important.example^$important
+@@||allowed.adblock.example^
+||path.example/banner.png
+||options.example^$third-party
+cosmetic.example##.banner
+not a domain line
+-bad-.example
+münchen.example
+plain.example

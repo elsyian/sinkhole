@@ -1,0 +1,9 @@
+# Sample tracker list: plain domains, one per line.
+google-analytics.com
+googletagmanager.com
+scorecardresearch.com
+hotjar.com
+*.mixpanel.com
+app-measurement.com
+telemetry.example.org
+DoubleClick.NET

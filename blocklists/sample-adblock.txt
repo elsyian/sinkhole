@@ -1,0 +1,13 @@
+[Adblock Plus 2.0]
+! Title: sinkhole sample AdBlock-style list
+! Only network rules of the form ||domain^ are usable at the DNS layer.
+||criteo.com^
+||taboola.com^
+||outbrain.com^$important
+||adsrvr.org^
+||tracking.example.com^
+@@||cdn.taboola.com^
+! The following cannot be enforced by DNS and are skipped:
+||example.com/ads/*
+||thirdparty.example^$third-party
+example.com##.ad-banner
