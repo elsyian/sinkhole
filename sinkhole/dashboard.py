@@ -26,10 +26,11 @@ import socket
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from .blocklist import ALLOW, BLOCK
+from .policy import ANY_CLIENT
 from .querylog import QueryLog
 from .resolver import Sinkhole
 
@@ -182,7 +183,7 @@ setInterval(refresh, 5000);
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server: "DashboardServer"
+    server: DashboardServer
     server_version = "sinkhole-dashboard"
     sys_version = ""
 
@@ -203,7 +204,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, payload: Any, status: int = 200) -> None:
         self._send(status, json.dumps(payload).encode("utf-8"), "application/json")
 
-    def _int_param(self, params: Dict[str, Any], name: str, default: int, lo: int, hi: int) -> int:
+    def _int_param(self, params: dict[str, Any], name: str, default: int, lo: int, hi: int) -> int:
         try:
             return max(lo, min(hi, int(params.get(name, [default])[0])))
         except ValueError:
@@ -219,14 +220,18 @@ class _Handler(BaseHTTPRequestHandler):
             minutes = self._int_param(params, "minutes", 60, 1, 24 * 60)
             self._json(qlog.summary(minutes) if qlog else {})
         elif url.path == "/api/queries":
-            self._json(qlog.recent_queries(self._int_param(params, "limit", 50, 1, 500)) if qlog else [])
+            self._json(
+                qlog.recent_queries(self._int_param(params, "limit", 50, 1, 500)) if qlog else []
+            )
         elif url.path == "/api/alerts":
-            self._json(qlog.recent_alerts(self._int_param(params, "limit", 20, 1, 500)) if qlog else [])
+            self._json(
+                qlog.recent_alerts(self._int_param(params, "limit", 20, 1, 500)) if qlog else []
+            )
         elif url.path == "/api/status":
             self._json(sinkhole.status())
         elif url.path == "/api/check":
             domain = params.get("domain", [""])[0]
-            client = params.get("client", ["0.0.0.0"])[0]
+            client = params.get("client", [ANY_CLIENT])[0]
             if not domain:
                 self._json({"error": "domain parameter required"}, 400)
             else:
@@ -234,7 +239,7 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._json({"error": "not found"}, 404)
 
-    def _read_body(self) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    def _read_body(self) -> tuple[dict[str, Any] | None, str | None]:
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -272,29 +277,46 @@ class _Handler(BaseHTTPRequestHandler):
         remove = str(data.get("remove", "")).lower() in ("1", "true", "yes")
         kind = ALLOW if url.path.endswith("allow") else BLOCK
         try:
-            changed, domain = self.server.sinkhole.set_domain(str(data.get("domain", "")), kind, remove)
+            changed, domain = self.server.sinkhole.set_domain(
+                str(data.get("domain", "")), kind, remove
+            )
         except ValueError as exc:
             self._json({"error": str(exc)}, 400)
             return
-        log.info("dashboard: %s %s %s (from %s)", "un" + kind if remove else kind, domain,
-                 "changed" if changed else "unchanged", self.client_address[0])
-        self._json({"ok": True, "domain": domain, "changed": changed, "action": kind, "removed": remove})
+        log.info(
+            "dashboard: %s %s %s (from %s)",
+            "un" + kind if remove else kind,
+            domain,
+            "changed" if changed else "unchanged",
+            self.client_address[0],
+        )
+        self._json(
+            {"ok": True, "domain": domain, "changed": changed, "action": kind, "removed": remove}
+        )
 
 
 class DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: Tuple[str, int], sinkhole: Sinkhole, querylog: Optional[QueryLog], admin_token: str = ""):
+    def __init__(
+        self,
+        address: tuple[str, int],
+        sinkhole: Sinkhole,
+        querylog: QueryLog | None,
+        admin_token: str = "",
+    ):
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         self.sinkhole = sinkhole
         self.querylog = querylog
         self.admin_token = admin_token
         super().__init__(address, _Handler)
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.2}, name="dashboard", daemon=True)
+        self._thread = threading.Thread(
+            target=self.serve_forever, kwargs={"poll_interval": 0.2}, name="dashboard", daemon=True
+        )
         self._thread.start()
         log.info("dashboard on http://%s:%d/", *self.server_address[:2])
 

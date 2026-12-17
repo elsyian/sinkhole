@@ -13,12 +13,16 @@ Evaluation order (first match wins):
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, Dict, Optional, Sequence
 
 from .blocklist import BlocklistManager, DomainSet
 from .schedule import QuietHoursRule
+
+# Placeholder client used when no specific client is being evaluated (e.g.
+# `sinkhole check` without --client). It matches no quiet-hours rule.
+ANY_CLIENT = "0.0.0.0"  # noqa: S104 - a sentinel, not a bind address
 
 
 @dataclass(frozen=True)
@@ -26,8 +30,8 @@ class Verdict:
     blocked: bool
     reason: str
     stage: str = "default"
-    rule: Optional[str] = None
-    source: Optional[str] = None
+    rule: str | None = None
+    source: str | None = None
 
 
 class Policy:
@@ -40,22 +44,22 @@ class Policy:
     def __init__(
         self,
         lists: BlocklistManager,
-        categories: Optional[Dict[str, DomainSet]] = None,
+        categories: dict[str, DomainSet] | None = None,
         rules: Sequence[QuietHoursRule] = (),
         now: Callable[[], datetime] = datetime.now,
     ) -> None:
         self.lists = lists
-        self.categories: Dict[str, DomainSet] = categories or {}
+        self.categories: dict[str, DomainSet] = categories or {}
         self.rules = list(rules)
         self.dynamic = DomainSet()
         self._now = now
 
-    def active_rules(self, client: str, now: Optional[datetime] = None) -> Sequence[QuietHoursRule]:
+    def active_rules(self, client: str, now: datetime | None = None) -> Sequence[QuietHoursRule]:
         """Quiet-hours rules that apply to ``client`` right now."""
         when = now or self._now()
         return [r for r in self.rules if r.applies_to(client) and r.is_active(when)]
 
-    def decide(self, client: str, qname: str, now: Optional[datetime] = None) -> Verdict:
+    def decide(self, client: str, qname: str, now: datetime | None = None) -> Verdict:
         name = qname.lower().rstrip(".")
         if not name:
             return Verdict(False, "root query", "default")
@@ -77,14 +81,32 @@ class Policy:
         lists = self.lists
         allow = lists.match_allow(name)
         if allow:
-            return Verdict(False, f"allowlisted by rule '{allow.rule}' from '{allow.source}'", "allowlist", allow.rule, allow.source)
+            return Verdict(
+                False,
+                f"allowlisted by rule '{allow.rule}' from '{allow.source}'",
+                "allowlist",
+                allow.rule,
+                allow.source,
+            )
 
         block = lists.match_block(name)
         if block:
-            return Verdict(True, f"matched rule '{block.rule}' from list '{block.source}'", "blocklist", block.rule, block.source)
+            return Verdict(
+                True,
+                f"matched rule '{block.rule}' from list '{block.source}'",
+                "blocklist",
+                block.rule,
+                block.source,
+            )
 
         dyn = self.dynamic.match(name)
         if dyn:
-            return Verdict(True, f"auto-blocked by the suspicious-domain detector ('{dyn.rule}')", "detector", dyn.rule, dyn.source)
+            return Verdict(
+                True,
+                f"auto-blocked by the suspicious-domain detector ('{dyn.rule}')",
+                "detector",
+                dyn.rule,
+                dyn.source,
+            )
 
         return Verdict(False, "not on any blocklist", "default")

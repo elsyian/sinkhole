@@ -22,19 +22,44 @@ import math
 import threading
 import time
 from collections import Counter, OrderedDict, deque
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Callable, Deque, Dict, List, Optional, Sequence
 
 from .blocklist import iter_suffixes
 
 DEFAULT_SUSPICIOUS_TLDS = (
-    "zip", "mov", "xyz", "top", "gq", "tk", "ml", "cf", "ga", "click",
-    "work", "rest", "cam", "monster", "quest", "sbs", "cfd",
+    "zip",
+    "mov",
+    "xyz",
+    "top",
+    "gq",
+    "tk",
+    "ml",
+    "cf",
+    "ga",
+    "click",
+    "work",
+    "rest",
+    "cam",
+    "monster",
+    "quest",
+    "sbs",
+    "cfd",
 )
 DEFAULT_IGNORE_SUFFIXES = (
-    "in-addr.arpa", "ip6.arpa", "local", "lan", "home.arpa",
-    "cloudfront.net", "akamaiedge.net", "akamaihd.net", "googlevideo.com",
-    "amazonaws.com", "azureedge.net", "fastly.net", "1e100.net",
+    "in-addr.arpa",
+    "ip6.arpa",
+    "local",
+    "lan",
+    "home.arpa",
+    "cloudfront.net",
+    "akamaiedge.net",
+    "akamaihd.net",
+    "googlevideo.com",
+    "amazonaws.com",
+    "azureedge.net",
+    "fastly.net",
+    "1e100.net",
 )
 
 
@@ -92,22 +117,24 @@ class Finding:
     """Analysis of one name, independent of any client history."""
 
     score: int = 0
-    reasons: List[str] = field(default_factory=list)
-    kinds: List[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
+    kinds: list[str] = field(default_factory=list)
 
 
 class SuspicionDetector:
     """Stateful detector; thread-safe."""
 
-    def __init__(self, settings: Optional[DetectorSettings] = None, clock: Callable[[], float] = time.time):
+    def __init__(
+        self, settings: DetectorSettings | None = None, clock: Callable[[], float] = time.time
+    ):
         self.settings = settings or DetectorSettings()
         self._clock = clock
         self._started = clock()
         self._lock = threading.Lock()
-        self._seen: "OrderedDict[str, None]" = OrderedDict()
-        self._new_by_client: Dict[str, Deque[float]] = {}
-        self._burst_alerted: Dict[str, float] = {}
-        self._recent_alerts: "OrderedDict[tuple, float]" = OrderedDict()
+        self._seen: OrderedDict[str, None] = OrderedDict()
+        self._new_by_client: dict[str, deque[float]] = {}
+        self._burst_alerted: dict[str, float] = {}
+        self._recent_alerts: OrderedDict[tuple, float] = OrderedDict()
         self._tlds = {t.lower().lstrip(".") for t in self.settings.suspicious_tlds}
         self._ignore = {s.lower().strip(".") for s in self.settings.ignore_suffixes}
 
@@ -142,7 +169,7 @@ class SuspicionDetector:
             finding.reasons.append(f"TLD '.{tld}' is on the unusual-TLD list")
         return finding
 
-    def _record_new(self, client: str, qname: str, now: float) -> Optional[str]:
+    def _record_new(self, client: str, qname: str, now: float) -> str | None:
         """Track never-seen base domains per client; return a burst reason if triggered."""
         s = self.settings
         key = base_domain(qname)
@@ -168,7 +195,7 @@ class SuspicionDetector:
                 )
         return None
 
-    def observe(self, client: str, qname: str) -> Optional[Alert]:
+    def observe(self, client: str, qname: str) -> Alert | None:
         """Feed one lookup through the detector; returns an :class:`Alert` or ``None``."""
         s = self.settings
         if not s.enabled or not qname:
@@ -185,7 +212,11 @@ class SuspicionDetector:
                 return None
             key = (client, qname.lower(), tuple(finding.kinds))
             last = self._recent_alerts.get(key)
-            if last is not None and now - last < s.alert_cooldown_seconds and "burst" not in finding.kinds:
+            if (
+                last is not None
+                and now - last < s.alert_cooldown_seconds
+                and "burst" not in finding.kinds
+            ):
                 return None
             self._recent_alerts[key] = now
             self._recent_alerts.move_to_end(key)

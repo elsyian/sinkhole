@@ -11,9 +11,10 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 from .blocklist import (
     ALLOW,
@@ -41,7 +42,7 @@ from .dnspacket import (
     qtype_name,
     truncate_response,
 )
-from .policy import Policy, Verdict
+from .policy import ANY_CLIENT, Policy, Verdict
 from .querylog import BLOCKED, CACHED, FAILED, FORWARDED, QueryLog, QueryRecord
 from .upstream import Forwarder, Upstream, UpstreamError
 
@@ -58,8 +59,8 @@ class Sinkhole:
     def __init__(
         self,
         config: Config,
-        querylog: Optional[QueryLog] = None,
-        forwarder: Optional[Forwarder] = None,
+        querylog: QueryLog | None = None,
+        forwarder: Forwarder | None = None,
         now: Callable[[], datetime] = datetime.now,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -76,16 +77,16 @@ class Sinkhole:
         )
         self.detector = SuspicionDetector(config.detector, clock=clock)
         self.policy = Policy(BlocklistManager(), {}, config.quiet_hours, now)
-        self.missing_lists: List[str] = []
+        self.missing_lists: list[str] = []
         self.started_at = clock()
         self._clock = clock
-        self._mtimes: Dict[Path, int] = {}
+        self._mtimes: dict[Path, int] = {}
         self._edit_lock = threading.Lock()
         self.reload()
 
     # ------------------------------------------------------------ list loading
 
-    def _watched_files(self) -> List[Path]:
+    def _watched_files(self) -> list[Path]:
         cfg = self.config
         files = [s.local_path(cfg.lists_dir) for s in cfg.blocklists]
         files += [p for paths in cfg.categories.values() for p in paths]
@@ -103,7 +104,7 @@ class Sinkhole:
         """(Re)build every list from disk and swap it in atomically."""
         cfg = self.config
         manager = BlocklistManager()
-        missing: List[str] = []
+        missing: list[str] = []
         for domain in cfg.allowlist:
             norm = normalize_domain(domain)
             if norm:
@@ -114,13 +115,19 @@ class Sinkhole:
                 missing.append(source.name)
                 continue
             stats = manager.load_file(path, source.name)
-            log.info("loaded %s: %d rules (%d duplicates, %d skipped)", source.name, stats.added, stats.duplicates, stats.skipped)
+            log.info(
+                "loaded %s: %d rules (%d duplicates, %d skipped)",
+                source.name,
+                stats.added,
+                stats.duplicates,
+                stats.skipped,
+            )
         if cfg.user_allow_path.exists():
             manager.load_file(cfg.user_allow_path, USER_ALLOW_SOURCE, force_kind=ALLOW)
         if cfg.user_block_path.exists():
             manager.load_file(cfg.user_block_path, USER_BLOCK_SOURCE, force_kind=BLOCK)
 
-        categories: Dict[str, DomainSet] = {}
+        categories: dict[str, DomainSet] = {}
         for name, paths in cfg.categories.items():
             cat = BlocklistManager()
             for path in paths:
@@ -150,7 +157,7 @@ class Sinkhole:
 
     # -------------------------------------------------------- live list edits
 
-    def set_domain(self, domain: str, kind: str, remove: bool = False) -> Tuple[bool, str]:
+    def set_domain(self, domain: str, kind: str, remove: bool = False) -> tuple[bool, str]:
         """Allow or block ``domain`` (or undo that) persistently and in memory.
 
         Returns ``(changed, normalised_domain)``. Raises ``ValueError`` for an
@@ -177,12 +184,28 @@ class Sinkhole:
 
     # --------------------------------------------------------------- queries
 
-    def _log(self, client: str, qname: str, qtype: int, action: str, reason: str = "",
-             upstream: Optional[str] = None, latency_ms: Optional[float] = None) -> None:
+    def _log(
+        self,
+        client: str,
+        qname: str,
+        qtype: int,
+        action: str,
+        reason: str = "",
+        upstream: str | None = None,
+        latency_ms: float | None = None,
+    ) -> None:
         if self.querylog is not None and self.config.log.log_queries:
             self.querylog.log_query(
-                QueryRecord(self._clock(), client, qname, qtype_name(qtype), action, reason, upstream,
-                            round(latency_ms, 2) if latency_ms is not None else None)
+                QueryRecord(
+                    self._clock(),
+                    client,
+                    qname,
+                    qtype_name(qtype),
+                    action,
+                    reason,
+                    upstream,
+                    round(latency_ms, 2) if latency_ms is not None else None,
+                )
             )
 
     def _record_alert(self, alert: Alert) -> None:
@@ -196,7 +219,7 @@ class Sinkhole:
             return truncate_response(response)
         return response
 
-    def handle(self, data: bytes, client: str, transport: str = "udp") -> Optional[bytes]:
+    def handle(self, data: bytes, client: str, transport: str = "udp") -> bytes | None:
         """Answer one query. Returns the response bytes, or ``None`` to stay silent."""
         try:
             query = parse_message(data)
@@ -220,7 +243,13 @@ class Sinkhole:
                 self._record_alert(alert)
                 if self.config.detector.auto_block:
                     self.policy.dynamic.add(qname, "detector")
-                    verdict = Verdict(True, f"auto-blocked by detector: {alert.detail}", "detector", qname, "detector")
+                    verdict = Verdict(
+                        True,
+                        f"auto-blocked by detector: {alert.detail}",
+                        "detector",
+                        qname,
+                        "detector",
+                    )
 
         if verdict.blocked:
             self._log(client, qname, q.qtype, BLOCKED, verdict.reason)
@@ -238,16 +267,24 @@ class Sinkhole:
             self._log(client, qname, q.qtype, FAILED, str(exc))
             return make_response(query, RCODE_SERVFAIL).to_bytes()
 
-        try:
-            self.cache.put(key, result.response, parse_message(result.response))
-        except DNSParseError:  # pragma: no cover - the forwarder already validated it
-            pass
-        self._log(client, qname, q.qtype, FORWARDED, verdict.reason, str(result.upstream), result.latency_ms)
+        # The forwarder only returns responses that already parsed and validated.
+        self.cache.put(key, result.response, parse_message(result.response))
+        self._log(
+            client,
+            qname,
+            q.qtype,
+            FORWARDED,
+            verdict.reason,
+            str(result.upstream),
+            result.latency_ms,
+        )
         return self._fit(result.response, query, transport)
 
     # --------------------------------------------------------------- explain
 
-    def explain(self, domain: str, client: str = "0.0.0.0", now: Optional[datetime] = None) -> Dict[str, Any]:
+    def explain(
+        self, domain: str, client: str = ANY_CLIENT, now: datetime | None = None
+    ) -> dict[str, Any]:
         """Explain how ``domain`` would be handled for ``client`` (used by ``sinkhole check``)."""
         norm = normalize_domain(domain) or domain.strip().lower().rstrip(".")
         verdict = self.policy.decide(client, norm, now)
@@ -281,7 +318,7 @@ class Sinkhole:
             "rules_loaded": {"block": len(lists.blocked), "allow": len(lists.allowed)},
         }
 
-    def status(self) -> Dict[str, Any]:
+    def status(self) -> dict[str, Any]:
         """Runtime info for the dashboard."""
         lists = self.policy.lists
         return {
@@ -294,7 +331,12 @@ class Sinkhole:
             "cache": self.cache.stats(),
             "missing_lists": list(self.missing_lists),
             "lists": [
-                {"source": s.source, "added": s.added, "duplicates": s.duplicates, "skipped": s.skipped}
+                {
+                    "source": s.source,
+                    "added": s.added,
+                    "duplicates": s.duplicates,
+                    "skipped": s.skipped,
+                }
                 for s in lists.load_stats
             ],
         }

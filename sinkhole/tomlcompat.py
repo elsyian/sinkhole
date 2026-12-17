@@ -9,11 +9,12 @@ mis-parsed.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+import sys
+from typing import Any
 
-try:  # pragma: no cover - depends on interpreter version
-    import tomllib as _tomllib  # type: ignore[import-not-found]
-except ModuleNotFoundError:  # pragma: no cover
+if sys.version_info >= (3, 11):  # pragma: no cover - depends on interpreter version
+    import tomllib as _tomllib
+else:  # pragma: no cover
     _tomllib = None
 
 
@@ -21,7 +22,7 @@ class TomlError(ValueError):
     """Raised for syntax the fallback parser does not understand."""
 
 
-def loads(text: str) -> Dict[str, Any]:
+def loads(text: str) -> dict[str, Any]:
     """Parse TOML text into a dict."""
     if _tomllib is not None:
         try:
@@ -77,7 +78,7 @@ def _bracket_depth(text: str) -> int:
     return depth
 
 
-def _split_key(key: str, lineno: int) -> List[str]:
+def _split_key(key: str, lineno: int) -> list[str]:
     parts = []
     for part in key.split("."):
         part = part.strip()
@@ -106,7 +107,7 @@ class _ValueParser:
         value = self.value()
         self.skip_ws()
         if self.pos != len(self.text):
-            raise self.error(f"unexpected trailing text {self.text[self.pos:]!r}")
+            raise self.error(f"unexpected trailing text {self.text[self.pos :]!r}")
         return value
 
     def value(self) -> Any:
@@ -133,7 +134,7 @@ class _ValueParser:
         if self.text.startswith('"""', self.pos):
             raise self.error("multi-line strings are not supported by the fallback parser")
         self.pos += 1
-        out = []
+        out: list[str] = []
         while self.pos < len(self.text):
             ch = self.text[self.pos]
             if ch == '"':
@@ -154,9 +155,9 @@ class _ValueParser:
             self.pos += 1
         raise self.error("unterminated string")
 
-    def array(self) -> List[Any]:
+    def array(self) -> list[Any]:
         self.pos += 1
-        items: List[Any] = []
+        items: list[Any] = []
         while True:
             self.skip_ws()
             if self.pos >= len(self.text):
@@ -177,12 +178,12 @@ class _ValueParser:
         start = self.pos
         while self.pos < len(self.text) and self.text[self.pos] not in ",] \t\r\n":
             self.pos += 1
-        token = self.text[start : self.pos]
-        if token == "true":
+        word = self.text[start : self.pos]
+        if word == "true":
             return True
-        if token == "false":
+        if word == "false":
             return False
-        cleaned = token.replace("_", "")
+        cleaned = word.replace("_", "")
         try:
             if cleaned.lower().startswith(("0x", "-0x", "+0x")):
                 return int(cleaned, 16)
@@ -192,10 +193,10 @@ class _ValueParser:
         try:
             return float(cleaned)
         except ValueError:
-            raise self.error(f"unsupported value {token!r}") from None
+            raise self.error(f"unsupported value {word!r}") from None
 
 
-def _descend(root: Dict[str, Any], keys: List[str], lineno: int) -> Dict[str, Any]:
+def _descend(root: dict[str, Any], keys: list[str], lineno: int) -> dict[str, Any]:
     node = root
     for key in keys:
         child = node.setdefault(key, {})
@@ -209,11 +210,11 @@ def _descend(root: Dict[str, Any], keys: List[str], lineno: int) -> Dict[str, An
     return node
 
 
-def mini_loads(text: str) -> Dict[str, Any]:
+def mini_loads(text: str) -> dict[str, Any]:
     """Parse the supported TOML subset (see module docstring)."""
-    root: Dict[str, Any] = {}
+    root: dict[str, Any] = {}
     current = root
-    lines: List[Tuple[int, str]] = list(enumerate(text.splitlines(), start=1))
+    lines: list[tuple[int, str]] = list(enumerate(text.splitlines(), start=1))
     i = 0
     while i < len(lines):
         lineno, raw = lines[i]

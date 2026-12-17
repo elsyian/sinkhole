@@ -6,7 +6,7 @@ import socket
 import struct
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from sinkhole.config import Config, parse_config
 from sinkhole.dnspacket import (
@@ -26,9 +26,11 @@ BLOCKLISTS = ROOT / "blocklists"
 FAKE_ADDRESS = "93.184.216.34"
 
 
-def make_config(data_dir: Path, upstreams: Optional[List[str]] = None, **sections: Dict[str, Any]) -> Config:
+def make_config(
+    data_dir: Path, upstreams: list[str] | None = None, **sections: dict[str, Any]
+) -> Config:
     """Build a Config pointing at the repo's sample lists."""
-    data: Dict[str, Any] = {
+    data: dict[str, Any] = {
         "data_dir": str(data_dir),
         "dns": {"upstreams": upstreams or ["127.0.0.1:9"], "upstream_timeout": 0.5},
         "detector": {"warmup_seconds": 0},
@@ -40,8 +42,13 @@ def make_config(data_dir: Path, upstreams: Optional[List[str]] = None, **section
         ],
         "categories": {"social": [str(BLOCKLISTS / "category-social.txt")]},
         "quiet_hours": [
-            {"name": "bedtime", "clients": ["192.168.1.50"], "category": "social",
-             "start": "21:00", "end": "07:00"},
+            {
+                "name": "bedtime",
+                "clients": ["192.168.1.50"],
+                "category": "social",
+                "start": "21:00",
+                "end": "07:00",
+            },
         ],
     }
     for key, value in sections.items():
@@ -68,12 +75,12 @@ class FakeUpstream:
 
     def __init__(self, silent: bool = False, tcp: bool = True):
         self.silent = silent
-        self.queries: List[str] = []
+        self.queries: list[str] = []
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp.bind(("127.0.0.1", 0))
         self.udp.settimeout(0.1)
         self.port = self.udp.getsockname()[1]
-        self.tcp: Optional[socket.socket] = None
+        self.tcp: socket.socket | None = None
         if tcp:
             self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.tcp.bind(("127.0.0.1", self.port))
@@ -88,7 +95,7 @@ class FakeUpstream:
     def spec(self) -> str:
         return f"127.0.0.1:{self.port}"
 
-    def answer(self, data: bytes) -> Optional[bytes]:
+    def answer(self, data: bytes) -> bytes | None:
         try:
             query = parse_message(data)
         except DNSParseError:
@@ -102,14 +109,17 @@ class FakeUpstream:
             resp.authorities.append(soa_record("test"))
             return resp.to_bytes()
         count = 40 if q.name.lower() == "big.test" else 1
-        answers = [a_record(q.name, f"10.0.0.{i + 1}" if count > 1 else FAKE_ADDRESS, 300) for i in range(count)]
+        answers = [
+            a_record(q.name, f"10.0.0.{i + 1}" if count > 1 else FAKE_ADDRESS, 300)
+            for i in range(count)
+        ]
         return make_response(query, answers=answers).to_bytes()
 
     def _serve_udp(self) -> None:
         while not self._stop.is_set():
             try:
                 data, addr = self.udp.recvfrom(65535)
-            except (socket.timeout, OSError):
+            except (TimeoutError, OSError):
                 continue
             if self.silent:
                 continue
@@ -122,7 +132,7 @@ class FakeUpstream:
         while not self._stop.is_set():
             try:
                 conn, _ = self.tcp.accept()
-            except (socket.timeout, OSError):
+            except (TimeoutError, OSError):
                 continue
             with conn:
                 conn.settimeout(2)
@@ -134,7 +144,7 @@ class FakeUpstream:
                 except (OSError, struct.error):
                     pass
 
-    def __enter__(self) -> "FakeUpstream":
+    def __enter__(self) -> FakeUpstream:
         for t in self._threads:
             t.start()
         return self

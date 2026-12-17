@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .detector import DEFAULT_IGNORE_SUFFIXES, DEFAULT_SUSPICIOUS_TLDS, DetectorSettings
 from .schedule import QuietHoursRule
@@ -32,12 +32,14 @@ class ConfigError(ValueError):
 
 @dataclass
 class DNSSettings:
-    bind: str = "0.0.0.0"
+    # All interfaces is the norm for a LAN resolver; [dns] allowed_clients
+    # decides who actually gets answers.
+    bind: str = "0.0.0.0"  # noqa: S104
     port: int = 53
     tcp: bool = True
     block_mode: str = "null"
     block_ttl: int = 60
-    upstreams: List[str] = field(default_factory=lambda: ["1.1.1.1", "9.9.9.9"])
+    upstreams: list[str] = field(default_factory=lambda: ["1.1.1.1", "9.9.9.9"])
     upstream_timeout: float = 2.0
     cache_size: int = 10_000
     cache_max_ttl: int = 86_400
@@ -66,8 +68,8 @@ class BlocklistSource:
     """A blocklist: either a local ``path`` or a downloadable ``url`` (cached in data_dir)."""
 
     name: str
-    url: Optional[str] = None
-    path: Optional[Path] = None
+    url: str | None = None
+    path: Path | None = None
 
     def local_path(self, lists_dir: Path) -> Path:
         return self.path if self.path is not None else lists_dir / f"{self.name}.txt"
@@ -80,11 +82,11 @@ class Config:
     dashboard: DashboardSettings = field(default_factory=DashboardSettings)
     log: LogSettings = field(default_factory=LogSettings)
     detector: DetectorSettings = field(default_factory=DetectorSettings)
-    blocklists: List[BlocklistSource] = field(default_factory=list)
-    allowlist: List[str] = field(default_factory=list)
-    categories: Dict[str, List[Path]] = field(default_factory=dict)
-    quiet_hours: List[QuietHoursRule] = field(default_factory=list)
-    source_path: Optional[Path] = None
+    blocklists: list[BlocklistSource] = field(default_factory=list)
+    allowlist: list[str] = field(default_factory=list)
+    categories: dict[str, list[Path]] = field(default_factory=dict)
+    quiet_hours: list[QuietHoursRule] = field(default_factory=list)
+    source_path: Path | None = None
 
     @property
     def lists_dir(self) -> Path:
@@ -104,7 +106,7 @@ class Config:
         return db if db.is_absolute() else self.data_dir / db
 
 
-def _fill(cls: Any, data: Dict[str, Any], section: str) -> Any:
+def _fill(cls: Any, data: dict[str, Any], section: str) -> Any:
     """Instantiate dataclass ``cls`` from ``data``, rejecting unknown keys and bad types."""
     known = {f.name: f for f in fields(cls)}
     unknown = set(data) - set(known)
@@ -127,16 +129,25 @@ def _fill(cls: Any, data: Dict[str, Any], section: str) -> Any:
         elif isinstance(default, str):
             if not isinstance(value, str):
                 raise ConfigError(f"[{section}] {key} must be a string")
-        elif isinstance(default, (list, tuple)):
-            if not isinstance(value, list):
-                raise ConfigError(f"[{section}] {key} must be a list")
+        elif isinstance(default, (list, tuple)) and not isinstance(value, list):
+            raise ConfigError(f"[{section}] {key} must be a list")
         kwargs[key] = value
     return cls(**kwargs)
 
 
-def parse_config(data: Dict[str, Any], base_dir: Path, source_path: Optional[Path] = None) -> Config:
+def parse_config(data: dict[str, Any], base_dir: Path, source_path: Path | None = None) -> Config:
     """Build a :class:`Config` from an already-parsed TOML dict."""
-    allowed_top = {"data_dir", "dns", "dashboard", "log", "detector", "blocklist", "allowlist", "categories", "quiet_hours"}
+    allowed_top = {
+        "data_dir",
+        "dns",
+        "dashboard",
+        "log",
+        "detector",
+        "blocklist",
+        "allowlist",
+        "categories",
+        "quiet_hours",
+    }
     unknown = set(data) - allowed_top
     if unknown:
         raise ConfigError(f"unknown top-level keys: {', '.join(sorted(unknown))}")
@@ -181,7 +192,9 @@ def parse_config(data: Dict[str, Any], base_dir: Path, source_path: Optional[Pat
             raise ConfigError(f"blocklist name {name!r} must be unique and alphanumeric/-/_")
         seen_names.add(name)
         cfg.blocklists.append(
-            BlocklistSource(name, item.get("url"), resolve(item["path"]) if "path" in item else None)
+            BlocklistSource(
+                name, item.get("url"), resolve(item["path"]) if "path" in item else None
+            )
         )
 
     allow = data.get("allowlist", {})
@@ -201,7 +214,9 @@ def parse_config(data: Dict[str, Any], base_dir: Path, source_path: Optional[Pat
         except (KeyError, ValueError) as exc:
             raise ConfigError(f"bad [[quiet_hours]] rule: {exc}") from exc
         if parsed.category not in cfg.categories:
-            raise ConfigError(f"quiet_hours rule {parsed.name!r} uses unknown category {parsed.category!r}")
+            raise ConfigError(
+                f"quiet_hours rule {parsed.name!r} uses unknown category {parsed.category!r}"
+            )
         cfg.quiet_hours.append(parsed)
     return cfg
 
@@ -219,7 +234,7 @@ def load_config(path: Path) -> Config:
     return parse_config(data, path.resolve().parent, path)
 
 
-def find_config(explicit: Optional[str] = None) -> Path:
+def find_config(explicit: str | None = None) -> Path:
     """Pick the config file: ``--config``, then ``$SINKHOLE_CONFIG``, then defaults."""
     if explicit:
         return Path(explicit)

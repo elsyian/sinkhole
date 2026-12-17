@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import ipaddress
 import struct
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 HEADER = struct.Struct("!HHHHHH")
 QUESTION_FIXED = struct.Struct("!HH")
@@ -27,6 +27,10 @@ MAX_NAME_LENGTH = 255
 MAX_LABEL_LENGTH = 63
 MAX_POINTER_HOPS = 32
 DEFAULT_UDP_PAYLOAD = 512
+
+# The "null" sinkhole answers. These are DNS answer data, not bind addresses.
+NULL_IPV4 = "0.0.0.0"  # noqa: S104
+NULL_IPV6 = "::"
 
 # Header flag bits
 FLAG_QR = 0x8000
@@ -68,7 +72,7 @@ TYPE_SVCB = 64
 TYPE_HTTPS = 65
 TYPE_ANY = 255
 
-QTYPE_NAMES: Dict[int, str] = {
+QTYPE_NAMES: dict[int, str] = {
     TYPE_A: "A",
     TYPE_NS: "NS",
     TYPE_CNAME: "CNAME",
@@ -83,7 +87,7 @@ QTYPE_NAMES: Dict[int, str] = {
     TYPE_HTTPS: "HTTPS",
     TYPE_ANY: "ANY",
 }
-QTYPE_CODES: Dict[str, int] = {v: k for k, v in QTYPE_NAMES.items()}
+QTYPE_CODES: dict[str, int] = {v: k for k, v in QTYPE_NAMES.items()}
 
 
 class DNSParseError(ValueError):
@@ -177,13 +181,13 @@ class Message:
     """A parsed or to-be-built DNS message."""
 
     header: Header = field(default_factory=Header)
-    questions: List[Question] = field(default_factory=list)
-    answers: List[ResourceRecord] = field(default_factory=list)
-    authorities: List[ResourceRecord] = field(default_factory=list)
-    additionals: List[ResourceRecord] = field(default_factory=list)
+    questions: list[Question] = field(default_factory=list)
+    answers: list[ResourceRecord] = field(default_factory=list)
+    authorities: list[ResourceRecord] = field(default_factory=list)
+    additionals: list[ResourceRecord] = field(default_factory=list)
 
     @property
-    def question(self) -> Optional[Question]:
+    def question(self) -> Question | None:
         return self.questions[0] if self.questions else None
 
     def records(self) -> Iterable[ResourceRecord]:
@@ -202,7 +206,7 @@ class Message:
             arcount=len(self.additionals),
         )
         buf = bytearray(header.pack())
-        compress: Dict[str, int] = {}
+        compress: dict[str, int] = {}
         for q in self.questions:
             buf += encode_name(q.name, compress, len(buf))
             buf += QUESTION_FIXED.pack(q.qtype, q.qclass)
@@ -218,9 +222,7 @@ class Message:
 # --------------------------------------------------------------------------
 
 
-def encode_name(
-    name: str, compress: Optional[Dict[str, int]] = None, offset: int = 0
-) -> bytes:
+def encode_name(name: str, compress: dict[str, int] | None = None, offset: int = 0) -> bytes:
     """Encode ``name`` as a sequence of length-prefixed labels.
 
     If ``compress`` is given it maps lower-cased name suffixes to offsets of
@@ -256,7 +258,7 @@ def encode_name(
     return bytes(out)
 
 
-def decode_name(data: bytes, offset: int) -> Tuple[str, int]:
+def decode_name(data: bytes, offset: int) -> tuple[str, int]:
     """Decode a possibly-compressed name starting at ``offset``.
 
     Returns ``(name, next_offset)`` where ``next_offset`` is the position just
@@ -264,9 +266,9 @@ def decode_name(data: bytes, offset: int) -> Tuple[str, int]:
     if one was followed). The returned name has no trailing dot; the root is
     returned as ``""``.
     """
-    labels: List[str] = []
+    labels: list[str] = []
     pos = offset
-    end_offset: Optional[int] = None
+    end_offset: int | None = None
     visited = set()
     hops = 0
     wire_length = 1  # the terminating zero octet
@@ -323,7 +325,7 @@ def parse_message(data: bytes) -> Message:
     header = Header(*HEADER.unpack_from(data, 0))
     offset = HEADER.size
 
-    questions: List[Question] = []
+    questions: list[Question] = []
     for _ in range(header.qdcount):
         name, offset = decode_name(data, offset)
         if offset + QUESTION_FIXED.size > len(data):
@@ -332,9 +334,9 @@ def parse_message(data: bytes) -> Message:
         offset += QUESTION_FIXED.size
         questions.append(Question(name, qtype, qclass))
 
-    sections: List[List[ResourceRecord]] = []
+    sections: list[list[ResourceRecord]] = []
     for count in (header.ancount, header.nscount, header.arcount):
-        records: List[ResourceRecord] = []
+        records: list[ResourceRecord] = []
         for _ in range(count):
             name, offset = decode_name(data, offset)
             if offset + RR_FIXED.size > len(data):
@@ -345,9 +347,7 @@ def parse_message(data: bytes) -> Message:
             if offset + rdlength > len(data):
                 raise DNSParseError("RDATA runs past end of packet")
             rdata = bytes(data[offset : offset + rdlength])
-            records.append(
-                ResourceRecord(name, rtype, rclass, ttl, rdata, ttl_offset, offset)
-            )
+            records.append(ResourceRecord(name, rtype, rclass, ttl, rdata, ttl_offset, offset))
             offset += rdlength
         sections.append(records)
 
@@ -359,7 +359,7 @@ def build_query(
     qtype: int = TYPE_A,
     txid: int = 0,
     recursion_desired: bool = True,
-    edns_payload: Optional[int] = None,
+    edns_payload: int | None = None,
 ) -> bytes:
     """Build a standard query packet (used by tests and ``sinkhole query``)."""
     msg = Message(
@@ -395,9 +395,7 @@ def a_record(name: str, address: str, ttl: int) -> ResourceRecord:
 
 def aaaa_record(name: str, address: str, ttl: int) -> ResourceRecord:
     """Build an AAAA record."""
-    return ResourceRecord(
-        name, TYPE_AAAA, CLASS_IN, ttl, ipaddress.IPv6Address(address).packed
-    )
+    return ResourceRecord(name, TYPE_AAAA, CLASS_IN, ttl, ipaddress.IPv6Address(address).packed)
 
 
 def blocked_response(query: Message, mode: str, ttl: int) -> bytes:
@@ -413,15 +411,15 @@ def blocked_response(query: Message, mode: str, ttl: int) -> bytes:
         return make_response(query, RCODE_FORMERR).to_bytes()
     if mode == "nxdomain":
         return make_response(query, RCODE_NXDOMAIN, authoritative=True).to_bytes()
-    answers: List[ResourceRecord] = []
+    answers: list[ResourceRecord] = []
     if q.qtype == TYPE_A:
-        answers.append(a_record(q.name, "0.0.0.0", ttl))
+        answers.append(a_record(q.name, NULL_IPV4, ttl))
     elif q.qtype == TYPE_AAAA:
-        answers.append(aaaa_record(q.name, "::", ttl))
+        answers.append(aaaa_record(q.name, NULL_IPV6, ttl))
     return make_response(query, RCODE_NOERROR, answers, authoritative=True).to_bytes()
 
 
-def error_response(data: bytes, rcode: int) -> Optional[bytes]:
+def error_response(data: bytes, rcode: int) -> bytes | None:
     """Build an error reply from a raw (possibly malformed) query.
 
     Returns ``None`` if not even a header could be read, or if the packet is
@@ -433,7 +431,7 @@ def error_response(data: bytes, rcode: int) -> Optional[bytes]:
     txid, flags = struct.unpack_from("!HH", data, 0)
     if flags & FLAG_QR:
         return None
-    questions: List[Question] = []
+    questions: list[Question] = []
     try:
         name, offset = decode_name(data, HEADER.size)
         if offset + QUESTION_FIXED.size <= len(data):
@@ -462,7 +460,7 @@ def with_id(data: bytes, txid: int) -> bytes:
     return struct.pack("!H", txid & 0xFFFF) + data[2:]
 
 
-def ttl_offsets(message: Message) -> Tuple[int, ...]:
+def ttl_offsets(message: Message) -> tuple[int, ...]:
     """Offsets of rewritable TTL fields (OPT pseudo-records excluded)."""
     return tuple(
         rr.ttl_offset for rr in message.records() if rr.rtype != TYPE_OPT and rr.ttl_offset >= 0
@@ -475,13 +473,13 @@ def adjust_ttls(data: bytes, offsets: Iterable[int], elapsed: int) -> bytes:
         return data
     buf = bytearray(data)
     for off in offsets:
-        if 0 <= off and off + 4 <= len(buf):
+        if off >= 0 and off + 4 <= len(buf):
             (ttl,) = struct.unpack_from("!I", buf, off)
             struct.pack_into("!I", buf, off, max(0, ttl - elapsed))
     return bytes(buf)
 
 
-def cacheable_ttl(message: Message) -> Optional[int]:
+def cacheable_ttl(message: Message) -> int | None:
     """Return how long a response may be cached, or ``None`` if unknown.
 
     Positive answers use the smallest answer TTL. Negative answers (NXDOMAIN
@@ -505,7 +503,7 @@ def edns_payload_size(message: Message) -> int:
     return DEFAULT_UDP_PAYLOAD
 
 
-def rdata_to_text(rr: ResourceRecord, packet: Optional[bytes] = None) -> str:
+def rdata_to_text(rr: ResourceRecord, packet: bytes | None = None) -> str:
     """Render common RDATA types for display. Falls back to hex."""
     try:
         if rr.rtype == TYPE_A and len(rr.rdata) == 4:

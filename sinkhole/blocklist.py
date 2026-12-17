@@ -16,15 +16,16 @@ Matching is by domain suffix: a rule for ``example.com`` also covers
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import logging
 import os
 import re
 import tempfile
 import urllib.request
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ HOSTS_IGNORED = frozenset(
         "ip6-allnodes",
         "ip6-allrouters",
         "ip6-allhosts",
-        "0.0.0.0",
+        "0.0.0.0",  # noqa: S104 - a hosts-file token to skip, not a bind address
     }
 )
 
@@ -85,7 +86,7 @@ class LoadStats:
     allow_rules: int = 0
 
 
-def normalize_domain(raw: str) -> Optional[str]:
+def normalize_domain(raw: str) -> str | None:
     """Lower-case, strip and validate a domain. Returns ``None`` if invalid.
 
     Internationalised names are converted to punycode. A leading ``*.`` is
@@ -112,7 +113,7 @@ def _is_ip(token: str) -> bool:
         return False
 
 
-def parse_line(line: str) -> List[ListEntry]:
+def parse_line(line: str) -> list[ListEntry]:
     """Parse one line of any supported format into zero or more entries."""
     line = line.strip()
     if not line or line[0] in "#![":
@@ -156,13 +157,13 @@ def parse_line(line: str) -> List[ListEntry]:
     return []
 
 
-def parse_list(lines: Iterable[str]) -> Tuple[List[ListEntry], int, int]:
+def parse_list(lines: Iterable[str]) -> tuple[list[ListEntry], int, int]:
     """Parse many lines. Returns ``(entries, line_count, skipped_count)``.
 
     Blank lines and comments are not counted as skipped; only lines that
     looked like rules but could not be used are.
     """
-    entries: List[ListEntry] = []
+    entries: list[ListEntry] = []
     count = skipped = 0
     for line in lines:
         count += 1
@@ -193,9 +194,9 @@ class DomainSet:
     """
 
     def __init__(self) -> None:
-        self._rules: Dict[str, int] = {}
-        self._sources: List[str] = []
-        self._source_ids: Dict[str, int] = {}
+        self._rules: dict[str, int] = {}
+        self._sources: list[str] = []
+        self._source_ids: dict[str, int] = {}
 
     def _source_id(self, source: str) -> int:
         sid = self._source_ids.get(source)
@@ -216,12 +217,12 @@ class DomainSet:
         """Remove a rule; returns whether it existed."""
         return self._rules.pop(domain, None) is not None
 
-    def source_of(self, domain: str) -> Optional[str]:
+    def source_of(self, domain: str) -> str | None:
         """The source of an exact rule, or ``None`` if there is no such rule."""
         sid = self._rules.get(domain)
         return None if sid is None else self._sources[sid]
 
-    def match(self, name: str) -> Optional[RuleMatch]:
+    def match(self, name: str) -> RuleMatch | None:
         """Return the most specific rule covering ``name``, if any."""
         for suffix in iter_suffixes(name):
             sid = self._rules.get(suffix)
@@ -256,9 +257,11 @@ class BlocklistManager:
     def __init__(self) -> None:
         self.blocked = DomainSet()
         self.allowed = DomainSet()
-        self.load_stats: List[LoadStats] = []
+        self.load_stats: list[LoadStats] = []
 
-    def load_lines(self, lines: Iterable[str], source: str, force_kind: Optional[str] = None) -> LoadStats:
+    def load_lines(
+        self, lines: Iterable[str], source: str, force_kind: str | None = None
+    ) -> LoadStats:
         """Merge rules from ``lines``. ``force_kind`` treats every rule as block/allow."""
         entries, count, skipped = parse_list(lines)
         stats = LoadStats(source=source, lines=count, entries=len(entries), skipped=skipped)
@@ -274,9 +277,9 @@ class BlocklistManager:
         self.load_stats.append(stats)
         return stats
 
-    def load_file(self, path: Path, source: str, force_kind: Optional[str] = None) -> LoadStats:
+    def load_file(self, path: Path, source: str, force_kind: str | None = None) -> LoadStats:
         """Load a list file from disk (UTF-8, undecodable bytes replaced)."""
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             return self.load_lines(fh, source, force_kind)
 
     def block(self, domain: str, source: str = "user") -> bool:
@@ -285,10 +288,10 @@ class BlocklistManager:
     def allow(self, domain: str, source: str = "user") -> bool:
         return self.allowed.add(domain, source)
 
-    def match_block(self, name: str) -> Optional[RuleMatch]:
+    def match_block(self, name: str) -> RuleMatch | None:
         return self.blocked.match(name)
 
-    def match_allow(self, name: str) -> Optional[RuleMatch]:
+    def match_allow(self, name: str) -> RuleMatch | None:
         return self.allowed.match(name)
 
 
@@ -297,7 +300,7 @@ class BlocklistManager:
 # --------------------------------------------------------------------------
 
 
-def read_domain_file(path: Path) -> List[str]:
+def read_domain_file(path: Path) -> list[str]:
     """Read a one-domain-per-line file, ignoring comments and invalid lines."""
     if not path.exists():
         return []
@@ -313,10 +316,8 @@ def _atomic_write(path: Path, text: str) -> None:
             fh.write(text)
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
 
 
@@ -356,9 +357,10 @@ def http_fetch(url: str, timeout: float) -> bytes:
     """Download ``url`` with a size cap. Only http(s) URLs are allowed."""
     if not url.lower().startswith(("https://", "http://")):
         raise ValueError(f"refusing non-HTTP URL: {url}")
-    request = urllib.request.Request(url, headers={"User-Agent": "sinkhole-list-updater"})
-    with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310 (scheme checked)
-        data = resp.read(MAX_DOWNLOAD_BYTES + 1)
+    # S310: the scheme is restricted to http(s) just above.
+    request = urllib.request.Request(url, headers={"User-Agent": "sinkhole-list-updater"})  # noqa: S310
+    with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310
+        data: bytes = resp.read(MAX_DOWNLOAD_BYTES + 1)
     if len(data) > MAX_DOWNLOAD_BYTES:
         raise ValueError(f"list larger than {MAX_DOWNLOAD_BYTES} bytes")
     return data
@@ -373,17 +375,17 @@ class UpdateResult:
 
 
 def update_lists(
-    sources: Sequence[Tuple[str, str]],
+    sources: Sequence[tuple[str, str]],
     dest_dir: Path,
     fetch: Fetcher = http_fetch,
     timeout: float = 30.0,
-) -> List[UpdateResult]:
+) -> list[UpdateResult]:
     """Download each ``(name, url)`` into ``dest_dir/<name>.txt``.
 
     A download that yields no usable rules (an HTML error page, say) is
     rejected so the previous copy stays in place.
     """
-    results: List[UpdateResult] = []
+    results: list[UpdateResult] = []
     for name, url in sources:
         try:
             raw = fetch(url, timeout)

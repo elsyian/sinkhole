@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import secrets
@@ -13,7 +14,6 @@ import sys
 import threading
 import time
 from datetime import datetime
-from typing import List, Optional
 
 from . import __version__
 from .blocklist import ALLOW, BLOCK, BlocklistManager, update_lists
@@ -27,6 +27,7 @@ from .dnspacket import (
     qtype_name,
     rdata_to_text,
 )
+from .policy import ANY_CLIENT
 from .querylog import QueryLog
 from .resolver import Sinkhole
 from .upstream import Upstream, UpstreamError, recv_exact
@@ -65,24 +66,38 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         dns.start()
     except PermissionError:
-        log.error("permission denied binding %s:%d. Ports below 1024 need root or "
-                  "CAP_NET_BIND_SERVICE (the systemd unit grants it).", bind, port)
+        log.error(
+            "permission denied binding %s:%d. Ports below 1024 need root or "
+            "CAP_NET_BIND_SERVICE (the systemd unit grants it).",
+            bind,
+            port,
+        )
         qlog.close()
         return 1
     except OSError as exc:
-        hint = (" Is systemd-resolved or another DNS server using port 53? See README 'Freeing port 53'."
-                if port == 53 else " Is something else listening on that port?")
+        hint = (
+            " Is systemd-resolved or another DNS server using port 53? See README 'Freeing port 53'."
+            if port == 53
+            else " Is something else listening on that port?"
+        )
         log.error("cannot bind %s:%d: %s.%s", bind, port, exc, hint)
         qlog.close()
         return 1
 
-    dashboard: Optional[DashboardServer] = None
+    dashboard: DashboardServer | None = None
     if cfg.dashboard.enabled:
         try:
-            dashboard = DashboardServer((cfg.dashboard.bind, cfg.dashboard.port), sinkhole, qlog, cfg.dashboard.admin_token)
+            dashboard = DashboardServer(
+                (cfg.dashboard.bind, cfg.dashboard.port), sinkhole, qlog, cfg.dashboard.admin_token
+            )
             dashboard.start()
         except OSError as exc:
-            log.error("dashboard disabled: cannot bind %s:%d: %s", cfg.dashboard.bind, cfg.dashboard.port, exc)
+            log.error(
+                "dashboard disabled: cannot bind %s:%d: %s",
+                cfg.dashboard.bind,
+                cfg.dashboard.port,
+                exc,
+            )
 
     stop = threading.Event()
 
@@ -138,9 +153,11 @@ def cmd_update(args: argparse.Namespace) -> int:
         path = source.local_path(cfg.lists_dir)
         if path.exists():
             manager.load_file(path, source.name)
-    print(f"Merged: {len(manager.blocked)} unique block rules "
-          f"({manager.blocked.redundant_count()} already covered by a parent domain), "
-          f"{sum(s.duplicates for s in manager.load_stats)} duplicates dropped.")
+    print(
+        f"Merged: {len(manager.blocked)} unique block rules "
+        f"({manager.blocked.redundant_count()} already covered by a parent domain), "
+        f"{sum(s.duplicates for s in manager.load_stats)} duplicates dropped."
+    )
     print("A running sinkhole picks up the new lists automatically within a few seconds.")
     return 0
 
@@ -173,15 +190,22 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"  note     : {info['shadowed_block']}")
         print(f"  answer   : {info['answer']}")
         if info["detector_reasons"]:
-            print(f"  detector : score {info['detector_score']} - " + "; ".join(info["detector_reasons"]))
+            print(
+                f"  detector : score {info['detector_score']} - "
+                + "; ".join(info["detector_reasons"])
+            )
         else:
             print("  detector : score 0 - nothing suspicious about the name itself")
-        if args.client != "0.0.0.0":
+        if args.client != ANY_CLIENT:
             rules = info["quiet_hours"] or ["none"]
             print(f"  client   : {args.client}; quiet-hours rules: " + " | ".join(rules))
-        print(f"  lists    : {info['rules_loaded']['block']} block rules, {info['rules_loaded']['allow']} allow rules loaded")
+        print(
+            f"  lists    : {info['rules_loaded']['block']} block rules, {info['rules_loaded']['allow']} allow rules loaded"
+        )
     if sinkhole.missing_lists:
-        print(f"(missing lists not loaded: {', '.join(sinkhole.missing_lists)} - run `sinkhole update`)")
+        print(
+            f"(missing lists not loaded: {', '.join(sinkhole.missing_lists)} - run `sinkhole update`)"
+        )
     return 0
 
 
@@ -202,8 +226,10 @@ def cmd_stats(args: argparse.Namespace) -> int:
         s.pop("series", None)
         print(json.dumps(s, indent=2))
         return 0
-    print(f"Last {args.minutes} min: {s['total']} queries, {s['blocked']} blocked ({s['blocked_pct']}%), "
-          f"{s['qpm_avg']} q/min avg, upstream avg {s['avg_upstream_ms']} ms")
+    print(
+        f"Last {args.minutes} min: {s['total']} queries, {s['blocked']} blocked ({s['blocked_pct']}%), "
+        f"{s['qpm_avg']} q/min avg, upstream avg {s['avg_upstream_ms']} ms"
+    )
     print("  by action: " + ", ".join(f"{k}={v}" for k, v in sorted(s["by_action"].items())))
     sections = (
         ("Top blocked", s["top_blocked"], "qname"),
@@ -265,7 +291,9 @@ def cmd_query(args: argparse.Namespace) -> int:
         started = time.perf_counter()
         try:
             if use_tcp:
-                with socket.create_connection((server.host, server.port), timeout=args.timeout) as sock:
+                with socket.create_connection(
+                    (server.host, server.port), timeout=args.timeout
+                ) as sock:
                     sock.sendall(struct.pack("!H", len(packet)) + packet)
                     (length,) = struct.unpack("!H", recv_exact(sock, 2))
                     data = recv_exact(sock, length)
@@ -288,16 +316,32 @@ def cmd_query(args: argparse.Namespace) -> int:
             use_tcp = True
             continue
         break
-    flags = [n for n, bit in (("qr", 0x8000), ("aa", 0x0400), ("tc", 0x0200), ("rd", 0x0100), ("ra", 0x0080)) if msg.header.flags & bit]
-    print(f";; ->>HEADER<<- status: {RCODE_NAMES.get(msg.header.rcode, msg.header.rcode)}, id: {msg.header.id}, flags: {' '.join(flags)}")
+    flags = [
+        n
+        for n, bit in (
+            ("qr", 0x8000),
+            ("aa", 0x0400),
+            ("tc", 0x0200),
+            ("rd", 0x0100),
+            ("ra", 0x0080),
+        )
+        if msg.header.flags & bit
+    ]
+    print(
+        f";; ->>HEADER<<- status: {RCODE_NAMES.get(msg.header.rcode, msg.header.rcode)}, id: {msg.header.id}, flags: {' '.join(flags)}"
+    )
     print(f";; QUESTION: {args.name} {qtype_name(qtype)}")
     sections = (("ANSWER", msg.answers), ("AUTHORITY", msg.authorities))
     for title, records in sections:
         if records:
             print(f";; {title}:")
             for rr in records:
-                print(f"{rr.name + '.':<32} {rr.ttl:>6}  IN  {qtype_name(rr.rtype):<6} {rdata_to_text(rr, data)}")
-    print(f";; {len(data)} bytes from {server} in {elapsed:.1f} ms via {'tcp' if use_tcp else 'udp'}")
+                print(
+                    f"{rr.name + '.':<32} {rr.ttl:>6}  IN  {qtype_name(rr.rtype):<6} {rdata_to_text(rr, data)}"
+                )
+    print(
+        f";; {len(data)} bytes from {server} in {elapsed:.1f} ms via {'tcp' if use_tcp else 'udp'}"
+    )
     return 0
 
 
@@ -305,15 +349,32 @@ def cmd_query(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="sinkhole", description="Home-network DNS sinkhole for ads, trackers and suspicious lookups.")
+    parser = argparse.ArgumentParser(
+        prog="sinkhole",
+        description="Home-network DNS sinkhole for ads, trackers and suspicious lookups.",
+    )
     parser.add_argument("--version", action="version", version=f"sinkhole {__version__}")
-    parser.add_argument("-c", "--config", help="config file (default: $SINKHOLE_CONFIG, /etc/sinkhole/sinkhole.toml, ./config/sinkhole.toml)")
+    parser.add_argument(
+        "-c",
+        "--config",
+        help="config file (default: $SINKHOLE_CONFIG, /etc/sinkhole/sinkhole.toml, ./config/sinkhole.toml)",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("run", help="run the DNS server and dashboard")
     p.add_argument("--bind", help="override [dns] bind")
-    p.add_argument("--port", type=int, help="override [dns] port (e.g. 5354 to test without root; avoid 5353, that's mDNS)")
-    p.add_argument("--exit-after", type=float, default=0, metavar="SECONDS", help="stop after N seconds (smoke tests)")
+    p.add_argument(
+        "--port",
+        type=int,
+        help="override [dns] port (e.g. 5354 to test without root; avoid 5353, that's mDNS)",
+    )
+    p.add_argument(
+        "--exit-after",
+        type=float,
+        default=0,
+        metavar="SECONDS",
+        help="stop after N seconds (smoke tests)",
+    )
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=cmd_run)
 
@@ -322,7 +383,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("check", help="explain whether a domain is blocked and why")
     p.add_argument("domain", nargs="+")
-    p.add_argument("--client", default="0.0.0.0", help="evaluate as this client IP (for quiet-hours rules)")
+    p.add_argument(
+        "--client", default=ANY_CLIENT, help="evaluate as this client IP (for quiet-hours rules)"
+    )
     p.add_argument("--at", help="evaluate at this time: HH:MM today or ISO datetime")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_check)
@@ -349,15 +412,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     # Never crash on a console that cannot print a character (e.g. Windows cp1252).
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
-            try:
+            with contextlib.suppress(ValueError, OSError):
                 reconfigure(errors="replace")
-            except (ValueError, OSError):
-                pass
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)

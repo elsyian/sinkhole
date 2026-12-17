@@ -8,8 +8,8 @@ import socket
 import struct
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Dict, List, Sequence, Tuple
 
 from .dnspacket import DNSParseError, parse_message, with_id
 
@@ -28,7 +28,7 @@ class Upstream:
     port: int = 53
 
     @classmethod
-    def parse(cls, spec: str) -> "Upstream":
+    def parse(cls, spec: str) -> Upstream:
         """Parse ``1.1.1.1``, ``1.1.1.1:5353``, ``2606:4700::1111`` or ``[::1]:53``."""
         spec = spec.strip()
         host, port = spec, 53
@@ -85,19 +85,25 @@ class Forwarder:
     back. Responses must echo our ID and question or they are ignored.
     """
 
-    def __init__(self, upstreams: Sequence[Upstream], timeout: float = 2.0, tcp_fallback: bool = True):
+    def __init__(
+        self, upstreams: Sequence[Upstream], timeout: float = 2.0, tcp_fallback: bool = True
+    ):
         if not upstreams:
             raise ValueError("at least one upstream resolver is required")
-        self.upstreams: List[Upstream] = list(upstreams)
+        self.upstreams: list[Upstream] = list(upstreams)
         self.timeout = timeout
         self.tcp_fallback = tcp_fallback
-        self._failed_at: Dict[Upstream, float] = {}
+        self._failed_at: dict[Upstream, float] = {}
         self._lock = threading.Lock()
 
-    def _ordered(self) -> List[Upstream]:
+    def _ordered(self) -> list[Upstream]:
         now = time.monotonic()
         with self._lock:
-            healthy = [u for u in self.upstreams if now - self._failed_at.get(u, -1e9) > FAILURE_PENALTY_SECONDS]
+            healthy = [
+                u
+                for u in self.upstreams
+                if now - self._failed_at.get(u, -1e9) > FAILURE_PENALTY_SECONDS
+            ]
             sick = [u for u in self.upstreams if u not in healthy]
         return healthy + sick
 
@@ -109,7 +115,7 @@ class Forwarder:
                 self._failed_at[upstream] = time.monotonic()
 
     @staticmethod
-    def _validate(response: bytes, query_id: int, question: Tuple[str, int, int]) -> bool:
+    def _validate(response: bytes, query_id: int, question: tuple[str, int, int]) -> bool:
         try:
             msg = parse_message(response)
         except DNSParseError:
@@ -122,7 +128,9 @@ class Forwarder:
             and (q.name.lower(), q.qtype, q.qclass) == question
         )
 
-    def _udp(self, upstream: Upstream, query: bytes, txid: int, question: Tuple[str, int, int]) -> bytes:
+    def _udp(
+        self, upstream: Upstream, query: bytes, txid: int, question: tuple[str, int, int]
+    ) -> bytes:
         deadline = time.monotonic() + self.timeout
         with socket.socket(upstream.family, socket.SOCK_DGRAM) as sock:
             sock.connect((upstream.host, upstream.port))
@@ -130,14 +138,16 @@ class Forwarder:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise socket.timeout("upstream timed out")
+                    raise TimeoutError("upstream timed out")
                 sock.settimeout(remaining)
                 data = sock.recv(65535)
                 if self._validate(data, txid, question):
                     return data
                 # else: stray or spoofed packet - keep waiting until the deadline
 
-    def _tcp(self, upstream: Upstream, query: bytes, txid: int, question: Tuple[str, int, int]) -> bytes:
+    def _tcp(
+        self, upstream: Upstream, query: bytes, txid: int, question: tuple[str, int, int]
+    ) -> bytes:
         with socket.create_connection((upstream.host, upstream.port), timeout=self.timeout) as sock:
             sock.sendall(struct.pack("!H", len(query)) + query)
             (length,) = struct.unpack("!H", recv_exact(sock, 2))
@@ -146,7 +156,7 @@ class Forwarder:
             raise UpstreamError("invalid TCP response")
         return data
 
-    def forward(self, query: bytes, question: Tuple[str, int, int]) -> UpstreamResult:
+    def forward(self, query: bytes, question: tuple[str, int, int]) -> UpstreamResult:
         """Forward raw ``query``; ``question`` is ``(lower-case name, qtype, qclass)``."""
         if len(query) < 12:
             raise UpstreamError("query too short")

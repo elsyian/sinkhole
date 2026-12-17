@@ -9,13 +9,14 @@ start still applies at 02:00 on Monday).
 from __future__ import annotations
 
 import ipaddress
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
-from typing import Any, Dict, FrozenSet, List, Sequence, Union
+from typing import Any
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
-IPNetwork = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
 def parse_hhmm(value: str) -> time:
@@ -27,7 +28,7 @@ def parse_hhmm(value: str) -> time:
         raise ValueError(f"expected HH:MM, got {value!r}") from exc
 
 
-def parse_days(values: Sequence[str]) -> FrozenSet[int]:
+def parse_days(values: Sequence[str]) -> frozenset[int]:
     """Turn ``["mon", "tue"]`` into weekday numbers (Monday is 0)."""
     days = set()
     for value in values:
@@ -54,18 +55,18 @@ class QuietHoursRule:
     """Block ``category`` for ``clients`` between ``start`` and ``end``."""
 
     name: str
-    clients: List[str]
+    clients: list[str]
     category: str
     start: time
     end: time
-    days: FrozenSet[int] = frozenset(range(7))
-    _networks: List[IPNetwork] = field(default_factory=list, repr=False, compare=False)
+    days: frozenset[int] = frozenset(range(7))
+    _networks: list[IPNetwork] = field(default_factory=list, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self._networks = [ipaddress.ip_network(c, strict=False) for c in self.clients]
 
     @classmethod
-    def from_config(cls, data: Dict[str, Any]) -> "QuietHoursRule":
+    def from_config(cls, data: dict[str, Any]) -> QuietHoursRule:
         """Build a rule from a ``[[quiet_hours]]`` config table."""
         unknown = set(data) - {"name", "clients", "category", "start", "end", "days"}
         if unknown:
@@ -108,7 +109,9 @@ class QuietHoursRule:
         return False
 
     def describe(self) -> str:
-        days = "every day" if len(self.days) == 7 else ",".join(WEEKDAYS[d] for d in sorted(self.days))
+        days = (
+            "every day" if len(self.days) == 7 else ",".join(WEEKDAYS[d] for d in sorted(self.days))
+        )
         return (
             f"{self.name}: block '{self.category}' for {', '.join(self.clients)} "
             f"{self.start:%H:%M}-{self.end:%H:%M} ({days})"

@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 from .detector import Alert
 
@@ -60,17 +60,26 @@ class QueryRecord:
     qtype: str
     action: str
     reason: str = ""
-    upstream: Optional[str] = None
-    latency_ms: Optional[float] = None
+    upstream: str | None = None
+    latency_ms: float | None = None
 
-    def as_row(self) -> Tuple[Any, ...]:
-        return (self.ts, self.client, self.qname, self.qtype, self.action, self.reason, self.upstream, self.latency_ms)
+    def as_row(self) -> tuple[Any, ...]:
+        return (
+            self.ts,
+            self.client,
+            self.qname,
+            self.qtype,
+            self.action,
+            self.reason,
+            self.upstream,
+            self.latency_ms,
+        )
 
 
 class QueryLog:
     """Batched, thread-safe SQLite logger. Use ``":memory:"`` for tests."""
 
-    def __init__(self, path: Union[str, Path], batch_size: int = 200, flush_interval: float = 1.0):
+    def __init__(self, path: str | Path, batch_size: int = 200, flush_interval: float = 1.0):
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
@@ -81,11 +90,11 @@ class QueryLog:
                 self._conn.execute("PRAGMA journal_mode=WAL")
                 self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA)
-        self._queue: "queue.Queue[Union[QueryRecord, Alert]]" = queue.Queue(maxsize=50_000)
+        self._queue: queue.Queue[QueryRecord | Alert] = queue.Queue(maxsize=50_000)
         self._batch_size = batch_size
         self._flush_interval = flush_interval
         self._stop = threading.Event()
-        self._writer: Optional[threading.Thread] = None
+        self._writer: threading.Thread | None = None
         self.dropped = 0
 
     # ---------------------------------------------------------------- writes
@@ -102,7 +111,7 @@ class QueryLog:
     def log_alert(self, alert: Alert) -> None:
         self._enqueue(alert)
 
-    def _enqueue(self, item: Union[QueryRecord, Alert]) -> None:
+    def _enqueue(self, item: QueryRecord | Alert) -> None:
         try:
             self._queue.put_nowait(item)
         except queue.Full:
@@ -118,15 +127,17 @@ class QueryLog:
 
     def flush(self) -> int:
         """Write everything queued so far. Returns the number of rows written."""
-        queries: List[Tuple[Any, ...]] = []
-        alerts: List[Tuple[Any, ...]] = []
+        queries: list[tuple[Any, ...]] = []
+        alerts: list[tuple[Any, ...]] = []
         while True:
             try:
                 item = self._queue.get_nowait()
             except queue.Empty:
                 break
             if isinstance(item, Alert):
-                alerts.append((item.ts, item.client, item.qname, item.kind, item.detail, item.score))
+                alerts.append(
+                    (item.ts, item.client, item.qname, item.kind, item.detail, item.score)
+                )
             else:
                 queries.append(item.as_row())
         if not queries and not alerts:
@@ -149,7 +160,7 @@ class QueryLog:
                 raise
         return len(queries) + len(alerts)
 
-    def prune(self, retention_days: float, now: Optional[float] = None) -> int:
+    def prune(self, retention_days: float, now: float | None = None) -> int:
         """Delete rows older than ``retention_days``. Returns rows deleted."""
         cutoff = (now if now is not None else time.time()) - retention_days * 86_400
         with self._lock:
@@ -169,11 +180,11 @@ class QueryLog:
 
     # ----------------------------------------------------------------- reads
 
-    def _all(self, sql: str, params: Tuple[Any, ...] = ()) -> List[Dict[str, Any]]:
+    def _all(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         with self._lock:
             return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
 
-    def summary(self, minutes: int = 60, now: Optional[float] = None, top: int = 10) -> Dict[str, Any]:
+    def summary(self, minutes: int = 60, now: float | None = None, top: int = 10) -> dict[str, Any]:
         """Aggregate stats for the dashboard and ``sinkhole stats``."""
         now = now if now is not None else time.time()
         since = now - minutes * 60
@@ -197,7 +208,8 @@ class QueryLog:
                 series[idx] = {"total": row["total"], "blocked": row["blocked"] or 0}
 
         latency = self._all(
-            "SELECT AVG(latency_ms) AS avg_ms FROM queries WHERE ts >= ? AND action = 'forwarded'", (since,)
+            "SELECT AVG(latency_ms) AS avg_ms FROM queries WHERE ts >= ? AND action = 'forwarded'",
+            (since,),
         )[0]["avg_ms"]
         return {
             "window_minutes": minutes,
@@ -227,14 +239,15 @@ class QueryLog:
             "alerts": self.recent_alerts(limit=top),
         }
 
-    def recent_queries(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def recent_queries(self, limit: int = 50) -> list[dict[str, Any]]:
         return self._all(
             "SELECT ts, client, qname, qtype, action, reason, upstream, latency_ms"
             " FROM queries ORDER BY id DESC LIMIT ?",
             (limit,),
         )
 
-    def recent_alerts(self, limit: int = 20) -> List[Dict[str, Any]]:
+    def recent_alerts(self, limit: int = 20) -> list[dict[str, Any]]:
         return self._all(
-            "SELECT ts, client, qname, kind, detail, score FROM alerts ORDER BY id DESC LIMIT ?", (limit,)
+            "SELECT ts, client, qname, kind, detail, score FROM alerts ORDER BY id DESC LIMIT ?",
+            (limit,),
         )

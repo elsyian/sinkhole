@@ -10,8 +10,8 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional, Tuple
 
 from .dnspacket import (
     RCODE_NOERROR,
@@ -23,13 +23,13 @@ from .dnspacket import (
     with_id,
 )
 
-CacheKey = Tuple[str, int, int]
+CacheKey = tuple[str, int, int]
 
 
 @dataclass
 class _Entry:
     response: bytes
-    offsets: Tuple[int, ...]
+    offsets: tuple[int, ...]
     stored_at: float
     expires_at: float
 
@@ -50,7 +50,7 @@ class DNSCache:
         self.min_ttl = min_ttl
         self.negative_ttl = negative_ttl
         self._clock = clock
-        self._data: "OrderedDict[CacheKey, _Entry]" = OrderedDict()
+        self._data: OrderedDict[CacheKey, _Entry] = OrderedDict()
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
@@ -59,7 +59,7 @@ class DNSCache:
     def key(qname: str, qtype: int, qclass: int) -> CacheKey:
         return (qname.lower().rstrip("."), qtype, qclass)
 
-    def get(self, key: CacheKey, txid: int) -> Optional[bytes]:
+    def get(self, key: CacheKey, txid: int) -> bytes | None:
         """Return a cached response re-stamped with ``txid``, or ``None``."""
         now = self._clock()
         with self._lock:
@@ -101,7 +101,7 @@ class DNSCache:
         with self._lock:
             self._data.clear()
 
-    def stats(self) -> Dict[str, float]:
+    def stats(self) -> dict[str, float]:
         with self._lock:
             size = len(self._data)
         total = self.hits + self.misses

@@ -5,14 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import ROOT, FakeUpstream
-
 from sinkhole.cli import main
 from sinkhole.querylog import QueryLog, QueryRecord
 
+from helpers import ROOT, FakeUpstream
+
 
 class CliTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         # Copy the example config + sample lists so data_dir lands in a temp dir.
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
@@ -22,16 +22,16 @@ class CliTests(unittest.TestCase):
         self.config = str(root / "config" / "sinkhole.toml")
         self.data = root / "data"
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_cli(self, *argv):
+    def run_cli(self, *argv: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = main(["--config", self.config, *argv])
         return code, out.getvalue()
 
-    def test_check_explains(self):
+    def test_check_explains(self) -> None:
         code, out = self.run_cli("check", "stats.doubleclick.net", "example.org")
         self.assertEqual(code, 0)
         self.assertIn("verdict  : BLOCKED (blocklist)", out)
@@ -39,13 +39,17 @@ class CliTests(unittest.TestCase):
         self.assertIn("verdict  : ALLOWED (default)", out)
         self.assertIn("stevenblack-unified", out)  # not downloaded in tests
 
-    def test_check_quiet_hours(self):
-        code, out = self.run_cli("check", "www.tiktok.com", "--client", "192.168.1.50", "--at", "2026-12-14T22:30")
+    def test_check_quiet_hours(self) -> None:
+        code, out = self.run_cli(
+            "check", "www.tiktok.com", "--client", "192.168.1.50", "--at", "2026-12-14T22:30"
+        )
         self.assertIn("BLOCKED (quiet-hours)", out)
-        code, out = self.run_cli("check", "www.tiktok.com", "--client", "192.168.1.50", "--at", "2026-12-14T12:00")
+        code, out = self.run_cli(
+            "check", "www.tiktok.com", "--client", "192.168.1.50", "--at", "2026-12-14T12:00"
+        )
         self.assertIn("ALLOWED", out)
 
-    def test_allow_block_roundtrip(self):
+    def test_allow_block_roundtrip(self) -> None:
         self.assertEqual(self.run_cli("block", "Example.ORG")[0], 0)
         self.assertIn("BLOCKED (blocklist)", self.run_cli("check", "www.example.org")[1])
         self.assertIn("already in", self.run_cli("block", "example.org")[1])
@@ -55,17 +59,18 @@ class CliTests(unittest.TestCase):
         self.assertIn("allowlisted", self.run_cli("check", "ads.yahoo.com")[1])
         self.assertEqual(self.run_cli("block", "not a domain")[0], 2)
 
-    def test_stats(self):
+    def test_stats(self) -> None:
         self.assertEqual(self.run_cli("stats")[0], 1)  # no DB yet
         log = QueryLog(self.data / "queries.db")
         import time
+
         log.log_query(QueryRecord(time.time(), "10.0.0.2", "ads.example.com", "A", "blocked"))
         log.close()
         code, out = self.run_cli("stats")
         self.assertEqual(code, 0)
         self.assertIn("1 queries, 1 blocked (100.0%)", out)
 
-    def test_query_command(self):
+    def test_query_command(self) -> None:
         with FakeUpstream() as up:
             code, out = self.run_cli("query", "www.example.org", "--server", up.spec)
             self.assertEqual(code, 0)
@@ -74,7 +79,7 @@ class CliTests(unittest.TestCase):
             code, out = self.run_cli("query", "big.test", "--server", up.spec, "--tcp")
             self.assertIn("via tcp", out)
 
-    def test_bad_config(self):
+    def test_bad_config(self) -> None:
         bad = Path(self.tmp.name) / "bad.toml"
         bad.write_text("[dns]\nblock_mode = 'maybe'\n", encoding="utf-8")
         with contextlib.redirect_stderr(io.StringIO()) as err:

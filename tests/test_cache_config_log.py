@@ -3,8 +3,6 @@
 import unittest
 from pathlib import Path
 
-from helpers import ROOT, soa_record
-
 from sinkhole.cache import DNSCache
 from sinkhole.config import ConfigError, load_config, parse_config
 from sinkhole.detector import Alert
@@ -23,6 +21,8 @@ from sinkhole.dnspacket import (
 from sinkhole.querylog import QueryLog, QueryRecord
 from sinkhole.tomlcompat import TomlError, _tomllib, mini_loads
 
+from helpers import ROOT, soa_record
+
 
 def answer(name: str, ttl: int, flags: int = FLAG_QR) -> bytes:
     q = parse_message(build_query(name, txid=1))
@@ -30,28 +30,30 @@ def answer(name: str, ttl: int, flags: int = FLAG_QR) -> bytes:
 
 
 class CacheTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.t = [100.0]
         self.cache = DNSCache(max_entries=2, max_ttl=3600, negative_ttl=60, clock=lambda: self.t[0])
 
-    def put(self, name, ttl, flags=FLAG_QR):
+    def put(self, name: str, ttl: int, flags: int = FLAG_QR) -> bool:
         data = answer(name, ttl, flags)
         return self.cache.put(DNSCache.key(name, 1, 1), data, parse_message(data))
 
-    def test_hit_counts_down_ttl_and_restamps_id(self):
+    def test_hit_counts_down_ttl_and_restamps_id(self) -> None:
         self.assertTrue(self.put("a.example", 300))
         self.t[0] += 100
-        hit = parse_message(self.cache.get(DNSCache.key("A.Example.", 1, 1), 0x4242))
+        cached = self.cache.get(DNSCache.key("A.Example.", 1, 1), 0x4242)
+        assert cached is not None
+        hit = parse_message(cached)
         self.assertEqual(hit.header.id, 0x4242)
         self.assertEqual(hit.answers[0].ttl, 200)
 
-    def test_expiry(self):
+    def test_expiry(self) -> None:
         self.put("a.example", 10)
         self.t[0] += 11
         self.assertIsNone(self.cache.get(DNSCache.key("a.example", 1, 1), 1))
         self.assertEqual(self.cache.stats()["misses"], 1)
 
-    def test_lru_eviction(self):
+    def test_lru_eviction(self) -> None:
         self.put("a.example", 300)
         self.put("b.example", 300)
         self.cache.get(DNSCache.key("a.example", 1, 1), 1)  # a is now most recent
@@ -59,14 +61,16 @@ class CacheTests(unittest.TestCase):
         self.assertIsNone(self.cache.get(DNSCache.key("b.example", 1, 1), 1))
         self.assertIsNotNone(self.cache.get(DNSCache.key("a.example", 1, 1), 1))
 
-    def test_not_cached(self):
+    def test_not_cached(self) -> None:
         self.assertFalse(self.put("tc.example", 300, FLAG_QR | FLAG_TC))
         self.assertFalse(self.put("zero.example", 0))
         q = parse_message(build_query("fail.example"))
         fail = make_response(q, RCODE_SERVFAIL).to_bytes()
-        self.assertFalse(self.cache.put(DNSCache.key("fail.example", 1, 1), fail, parse_message(fail)))
+        self.assertFalse(
+            self.cache.put(DNSCache.key("fail.example", 1, 1), fail, parse_message(fail))
+        )
 
-    def test_negative_caching_uses_soa_minimum_capped(self):
+    def test_negative_caching_uses_soa_minimum_capped(self) -> None:
         q = parse_message(build_query("nx.example"))
         resp = make_response(q, RCODE_NXDOMAIN)
         resp.authorities.append(soa_record("example"))  # min(900, 120) = 120, capped to 60
@@ -77,17 +81,22 @@ class CacheTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_example_config_loads(self):
+    def test_example_config_loads(self) -> None:
         cfg = load_config(ROOT / "config" / "sinkhole.toml")
         self.assertEqual(cfg.dns.port, 53)
         self.assertEqual(cfg.dns.block_mode, "null")
-        self.assertEqual([b.name for b in cfg.blocklists][:3], ["sample-ads", "sample-trackers", "sample-adblock"])
-        self.assertTrue(cfg.blocklists[0].path.exists())
+        self.assertEqual(
+            [b.name for b in cfg.blocklists][:3],
+            ["sample-ads", "sample-trackers", "sample-adblock"],
+        )
+        path = cfg.blocklists[0].path
+        assert path is not None
+        self.assertTrue(path.exists())
         self.assertEqual(cfg.data_dir, (ROOT / "data").resolve())
         self.assertEqual(cfg.quiet_hours[0].category, "social")
         self.assertEqual(cfg.database_path.name, "queries.db")
 
-    def test_fallback_parser_matches_tomllib(self):
+    def test_fallback_parser_matches_tomllib(self) -> None:
         text = (ROOT / "config" / "sinkhole.toml").read_text(encoding="utf-8")
         parsed = mini_loads(text)
         self.assertEqual(parsed["dns"]["upstreams"], ["1.1.1.1", "9.9.9.9"])
@@ -95,7 +104,7 @@ class ConfigTests(unittest.TestCase):
         if _tomllib is not None:
             self.assertEqual(parsed, _tomllib.loads(text))
 
-    def test_fallback_parser_edge_cases(self):
+    def test_fallback_parser_edge_cases(self) -> None:
         doc = mini_loads(
             'a = "x # not a comment" # comment\n'
             "b = 'lit\\eral'\n"
@@ -114,7 +123,7 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(TomlError, msg=bad):
                 mini_loads(bad)
 
-    def test_validation_errors(self):
+    def test_validation_errors(self) -> None:
         base = Path(".")
         for data in (
             {"dns": {"block_mode": "sometimes"}},
@@ -124,14 +133,18 @@ class ConfigTests(unittest.TestCase):
             {"surprise": 1},
             {"blocklist": [{"name": "x"}]},
             {"blocklist": [{"name": "x", "url": "u", "path": "p"}]},
-            {"quiet_hours": [{"clients": ["1.2.3.4"], "category": "nope", "start": "21:00", "end": "07:00"}]},
+            {
+                "quiet_hours": [
+                    {"clients": ["1.2.3.4"], "category": "nope", "start": "21:00", "end": "07:00"}
+                ]
+            },
         ):
             with self.assertRaises(ConfigError, msg=str(data)):
                 parse_config(data, base)
 
 
 class QueryLogTests(unittest.TestCase):
-    def test_log_summary_and_prune(self):
+    def test_log_summary_and_prune(self) -> None:
         log = QueryLog(":memory:")
         now = 1_700_000_000.0
         rows = [
@@ -141,9 +154,13 @@ class QueryLogTests(unittest.TestCase):
             ("10.0.0.3", "www.example.org", "cached"),
         ]
         for i, (client, qname, action) in enumerate(rows):
-            log.log_query(QueryRecord(now - 30 + i, client, qname, "A", action, "", "1.1.1.1:53", 12.0))
+            log.log_query(
+                QueryRecord(now - 30 + i, client, qname, "A", action, "", "1.1.1.1:53", 12.0)
+            )
         log.log_query(QueryRecord(now - 10 * 86400, "10.0.0.9", "old.example", "A", "forwarded"))
-        log.log_alert(Alert(now - 5, "10.0.0.3", "x7k2qp9vmz4tlw8rj3n.com", "entropy", "high entropy", 2))
+        log.log_alert(
+            Alert(now - 5, "10.0.0.3", "x7k2qp9vmz4tlw8rj3n.com", "entropy", "high entropy", 2)
+        )
         self.assertEqual(log.flush(), 6)
 
         s = log.summary(60, now=now)
