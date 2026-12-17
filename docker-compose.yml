@@ -1,0 +1,41 @@
+# Example: run sinkhole with Docker Compose.
+#
+#   docker compose up -d
+#   docker compose exec sinkhole sinkhole update      # download the big lists
+#   docker compose exec sinkhole sinkhole stats
+#
+# Point your router's DHCP DNS setting at the Docker host's LAN IP.
+
+services:
+  sinkhole:
+    build: .
+    image: sinkhole:latest
+    container_name: sinkhole
+    restart: unless-stopped
+    ports:
+      - "53:53/udp"
+      - "53:53/tcp"
+      # Dashboard: loopback only by default. To reach it from the LAN, set
+      # [dashboard] admin_token in the config first, then publish on the LAN IP.
+      - "127.0.0.1:8053:8053/tcp"
+    volumes:
+      - sinkhole-config:/etc/sinkhole        # or: ./my-sinkhole.toml:/etc/sinkhole/sinkhole.toml:ro
+      - sinkhole-data:/var/lib/sinkhole      # query log, downloaded lists, allow/block edits
+    # Least privilege: drop every capability. Binding port 53 as the
+    # non-root user relies on this sysctl instead of CAP_NET_BIND_SERVICE.
+    # If your engine refuses the sysctl, remove it, add
+    #   user: "0:0"
+    #   cap_add: [NET_BIND_SERVICE]
+    # and keep cap_drop: [ALL].
+    cap_drop: [ALL]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "53"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  sinkhole-config:
+  sinkhole-data:
