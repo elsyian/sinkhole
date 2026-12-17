@@ -123,8 +123,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         log.info("received signal %d, shutting down", signum)
         stop.set()
 
-    signal.signal(signal.SIGINT, _stop)
-    signal.signal(signal.SIGTERM, _stop)
+    previous = {sig: signal.signal(sig, _stop) for sig in (signal.SIGINT, signal.SIGTERM)}
 
     started = time.monotonic()
     last_prune = 0.0
@@ -139,6 +138,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             if args.exit_after and time.monotonic() - started >= args.exit_after:
                 break
     finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
         dns.stop()
         if dashboard is not None:
             dashboard.stop()

@@ -1,10 +1,13 @@
 import contextlib
 import io
 import shutil
+import socket
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from sinkhole.blocklist import UpdateResult
 from sinkhole.cli import main
 from sinkhole.querylog import QueryLog, QueryRecord
 
@@ -103,6 +106,45 @@ class CliTests(unittest.TestCase):
         with FakeUpstream(silent=True, tcp=False) as up:
             code, _ = self.run_cli("query", "x.example", "--server", up.spec, "--timeout", "0.2")
         self.assertEqual(code, 1)
+
+    def test_run_smoke(self) -> None:
+        cfg = Path(self.config)
+        cfg.write_text(
+            cfg.read_text(encoding="utf-8").replace("port = 8053", "port = 0"), encoding="utf-8"
+        )
+        with self.assertLogs("sinkhole", "INFO") as logs:
+            code = self.run_cli("run", "--bind", "127.0.0.1", "--port", "0", "--exit-after", "1.5")[
+                0
+            ]
+        self.assertEqual(code, 0)
+        text = "\n".join(logs.output)
+        self.assertIn("DNS listening on 127.0.0.1", text)
+        self.assertIn("dashboard on http://127.0.0.1:", text)
+        self.assertIn("stopped", text)
+        self.assertTrue((self.data / "queries.db").exists())
+
+    def test_run_reports_bind_failure(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy:
+            busy.bind(("127.0.0.1", 0))
+            port = busy.getsockname()[1]
+            with self.assertLogs("sinkhole", "ERROR"):
+                code = self.run_cli(
+                    "run", "--bind", "127.0.0.1", "--port", str(port), "--exit-after", "1"
+                )[0]
+        self.assertEqual(code, 1)
+
+    def test_update_uses_update_lists(self) -> None:
+        fake = [
+            UpdateResult("stevenblack-unified", True, 3, "url"),
+            UpdateResult("other", False, 0, "boom"),
+        ]
+        with mock.patch("sinkhole.cli.update_lists", return_value=fake) as upd:
+            code, out = self.run_cli("update")
+        self.assertEqual(code, 0)
+        upd.assert_called_once()
+        self.assertIn("ok    stevenblack-unified", out)
+        self.assertIn("1 list(s) failed", out)
+        self.assertIn("unique block rules", out)
 
     def test_bad_config(self) -> None:
         bad = Path(self.tmp.name) / "bad.toml"
