@@ -24,6 +24,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BLOCKLISTS = ROOT / "blocklists"
 
 FAKE_ADDRESS = "93.184.216.34"
+SPOOFED_ADDRESS = "203.0.113.66"
 
 
 def make_config(
@@ -71,11 +72,15 @@ class FakeUpstream:
     * ``nx.test``  -> NXDOMAIN with an SOA (negative caching)
     * ``big.test`` -> 40 A records (too large for 512-byte UDP)
     * ``silent=True`` -> never answers (to test timeouts / failover)
+    * ``spoof=True`` -> sends a forged answer (wrong transaction ID, bogus
+      address) before every real one, like an off-path poisoning attempt
     """
 
-    def __init__(self, silent: bool = False, tcp: bool = True):
+    def __init__(self, silent: bool = False, tcp: bool = True, spoof: bool = False):
         self.silent = silent
+        self.spoof = spoof
         self.queries: list[str] = []
+        self.sources: list[tuple[str, int]] = []
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.udp.bind(("127.0.0.1", 0))
         self.udp.settimeout(0.1)
@@ -121,9 +126,15 @@ class FakeUpstream:
                 data, addr = self.udp.recvfrom(65535)
             except (TimeoutError, OSError):
                 continue
+            self.sources.append((addr[0], addr[1]))
             if self.silent:
                 continue
             resp = self.answer(data)
+            if resp and self.spoof:
+                forged = parse_message(resp)
+                forged.header.id ^= 0xFFFF
+                forged.answers = [a_record(forged.answers[0].name, SPOOFED_ADDRESS, 86400)]
+                self.udp.sendto(forged.to_bytes(), addr)
             if resp:
                 self.udp.sendto(resp, addr)
 

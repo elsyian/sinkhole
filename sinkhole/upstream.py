@@ -1,8 +1,21 @@
-"""Forwarding queries to upstream resolvers, with timeout, failover and TCP retry."""
+"""Forwarding queries to upstream resolvers, with timeout, failover and TCP retry.
+
+Defences against off-path cache poisoning (the Kaminsky family of attacks):
+
+* every forwarded query gets a fresh transaction ID from :mod:`secrets`;
+* every UDP query goes out from its own socket bound to a source port chosen
+  with :mod:`secrets` (not just whatever the OS hands out);
+* a response is only accepted if it comes from the exact upstream address and
+  port we sent to, is a response (QR=1) to a standard query, carries our ID,
+  and echoes our question (name, type and class);
+* anything else is counted and ignored, and we keep waiting for the real
+  answer until the deadline, up to a cap on junk packets.
+"""
 
 from __future__ import annotations
 
 import ipaddress
+import logging
 import secrets
 import socket
 import struct
@@ -10,10 +23,25 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
-from .dnspacket import DNSParseError, parse_message, with_id
+from .dnspacket import FLAG_TC, DNSParseError, parse_message, with_id
+
+log = logging.getLogger(__name__)
 
 FAILURE_PENALTY_SECONDS = 30.0
+
+# Source ports for UDP queries are drawn from this range (the IANA dynamic
+# range would be narrower; 1024+ gives ~16 bits of extra entropy).
+SOURCE_PORT_MIN = 1024
+SOURCE_PORT_MAX = 65535
+SOURCE_PORT_ATTEMPTS = 8
+
+# Give up on an upstream after this many unsolicited/invalid packets for one query.
+MAX_INVALID_PACKETS = 32
+
+# Largest DNS message we accept from an upstream over UDP.
+MAX_UPSTREAM_UDP = 65535
 
 
 class UpstreamError(Exception):
@@ -66,6 +94,60 @@ class UpstreamResult:
     transport: str
 
 
+def bind_random_port(sock: socket.socket, family: int) -> int:
+    """Bind ``sock`` to a source port chosen with :mod:`secrets`.
+
+    Retries a few times if the port happens to be in use, then falls back to
+    the OS's own (also randomised on modern kernels) ephemeral port. Returns
+    the bound port.
+    """
+    host = "::" if family == socket.AF_INET6 else "0.0.0.0"  # noqa: S104 - outbound-only socket
+    for _ in range(SOURCE_PORT_ATTEMPTS):
+        port = SOURCE_PORT_MIN + secrets.randbelow(SOURCE_PORT_MAX - SOURCE_PORT_MIN + 1)
+        try:
+            sock.bind((host, port))
+        except OSError:
+            continue
+        return port
+    sock.bind((host, 0))
+    return int(sock.getsockname()[1])
+
+
+def same_endpoint(address: tuple[Any, ...], upstream: Upstream) -> bool:
+    """Whether a ``recvfrom`` address is exactly ``upstream`` (IP and port)."""
+    try:
+        got = ipaddress.ip_address(str(address[0]).split("%", 1)[0])
+        want = ipaddress.ip_address(upstream.host)
+    except ValueError:
+        return False
+    if isinstance(got, ipaddress.IPv6Address) and got.ipv4_mapped is not None:
+        got = got.ipv4_mapped
+    return got == want and int(address[1]) == upstream.port
+
+
+def validate_response(response: bytes, query_id: int, question: tuple[str, int, int]) -> str | None:
+    """Check an upstream response against the query we sent.
+
+    Returns ``None`` if it is acceptable, otherwise a short reason.
+    """
+    try:
+        msg = parse_message(response)
+    except DNSParseError as exc:
+        return f"malformed: {exc}"
+    if not msg.header.qr:
+        return "not a response"
+    if msg.header.opcode != 0:
+        return "unexpected opcode"
+    if msg.header.id != query_id:
+        return "transaction ID mismatch"
+    if len(msg.questions) != 1:
+        return "question count mismatch"
+    q = msg.questions[0]
+    if (q.name.lower().rstrip("."), q.qtype, q.qclass) != question:
+        return "question mismatch"
+    return None
+
+
 def recv_exact(sock: socket.socket, n: int) -> bytes:
     buf = bytearray()
     while len(buf) < n:
@@ -79,10 +161,8 @@ def recv_exact(sock: socket.socket, n: int) -> bytes:
 class Forwarder:
     """Sends a query to the first healthy upstream, failing over in order.
 
-    Each forwarded query gets a fresh random transaction ID and a fresh
-    ephemeral source port (one socket per query), which makes off-path cache
-    poisoning much harder; the client's original ID is restored on the way
-    back. Responses must echo our ID and question or they are ignored.
+    See the module docstring for the anti-spoofing checks. The client's
+    original transaction ID is restored on the way back.
     """
 
     def __init__(
@@ -95,6 +175,7 @@ class Forwarder:
         self.tcp_fallback = tcp_fallback
         self._failed_at: dict[Upstream, float] = {}
         self._lock = threading.Lock()
+        self.rejected = 0  # unsolicited / invalid packets ignored
 
     def _ordered(self) -> list[Upstream]:
         now = time.monotonic()
@@ -114,25 +195,20 @@ class Forwarder:
             else:
                 self._failed_at[upstream] = time.monotonic()
 
-    @staticmethod
-    def _validate(response: bytes, query_id: int, question: tuple[str, int, int]) -> bool:
-        try:
-            msg = parse_message(response)
-        except DNSParseError:
-            return False
-        q = msg.question
-        return (
-            msg.header.id == query_id
-            and msg.header.qr
-            and q is not None
-            and (q.name.lower(), q.qtype, q.qclass) == question
-        )
+    def _reject(self, upstream: Upstream, peer: Any, reason: str) -> None:
+        with self._lock:
+            self.rejected += 1
+        log.debug("ignored packet from %s while waiting for %s: %s", peer, upstream, reason)
 
     def _udp(
         self, upstream: Upstream, query: bytes, txid: int, question: tuple[str, int, int]
     ) -> bytes:
         deadline = time.monotonic() + self.timeout
+        invalid = 0
         with socket.socket(upstream.family, socket.SOCK_DGRAM) as sock:
+            bind_random_port(sock, upstream.family)
+            # connect() makes the kernel drop datagrams from any other address;
+            # same_endpoint() below re-checks in case the platform does not.
             sock.connect((upstream.host, upstream.port))
             sock.send(query)
             while True:
@@ -140,10 +216,18 @@ class Forwarder:
                 if remaining <= 0:
                     raise TimeoutError("upstream timed out")
                 sock.settimeout(remaining)
-                data = sock.recv(65535)
-                if self._validate(data, txid, question):
+                data, peer = sock.recvfrom(MAX_UPSTREAM_UDP)
+                if not same_endpoint(peer, upstream):
+                    reason: str | None = "unexpected source address"
+                else:
+                    reason = validate_response(data, txid, question)
+                if reason is None:
                     return data
-                # else: stray or spoofed packet - keep waiting until the deadline
+                # Stray or spoofed packet: keep waiting for the real answer.
+                self._reject(upstream, peer, reason)
+                invalid += 1
+                if invalid >= MAX_INVALID_PACKETS:
+                    raise UpstreamError("too many invalid responses")
 
     def _tcp(
         self, upstream: Upstream, query: bytes, txid: int, question: tuple[str, int, int]
@@ -152,8 +236,9 @@ class Forwarder:
             sock.sendall(struct.pack("!H", len(query)) + query)
             (length,) = struct.unpack("!H", recv_exact(sock, 2))
             data = recv_exact(sock, length)
-        if not self._validate(data, txid, question):
-            raise UpstreamError("invalid TCP response")
+        reason = validate_response(data, txid, question)
+        if reason is not None:
+            raise UpstreamError(f"invalid TCP response: {reason}")
         return data
 
     def forward(self, query: bytes, question: tuple[str, int, int]) -> UpstreamResult:
@@ -169,7 +254,7 @@ class Forwarder:
             try:
                 data = self._udp(upstream, outbound, txid, question)
                 transport = "udp"
-                if self.tcp_fallback and (struct.unpack("!H", data[2:4])[0] & 0x0200):
+                if self.tcp_fallback and (struct.unpack("!H", data[2:4])[0] & FLAG_TC):
                     data = self._tcp(upstream, outbound, txid, question)
                     transport = "tcp"
             except (OSError, UpstreamError) as exc:
