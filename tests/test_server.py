@@ -54,8 +54,8 @@ class TCPLimitTests(unittest.TestCase):
             try:
                 sock.sendall(struct.pack("!H", len(packet)) + packet)
                 return sock.recv(4096)
-            except (ConnectionResetError, BrokenPipeError):
-                return b""  # a refused connection may surface as a reset
+            except ConnectionError:
+                return b""  # a refused connection may surface as a reset or abort
 
     def test_connection_cap(self) -> None:
         server = _TCPServer(("127.0.0.1", 0), cast(Sinkhole, StubSinkhole()), max_connections=1)
