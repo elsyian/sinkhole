@@ -10,7 +10,7 @@
 # container's network namespace; docker-compose.yml also sets it explicitly.
 # See the README "Docker" section for engines where that is not allowed.
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
