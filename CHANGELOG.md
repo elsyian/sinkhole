@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /metrics` on the dashboard port, in the Prometheus text format. It exposes totals only, never
+  domain names or client addresses. When `admin_token` is set it is required here too, as
+  `X-Sinkhole-Token` or `Authorization: Bearer`.
+
 ## [0.5.0] - 2026-12-17
 
 Security hardening, packaging and tooling.

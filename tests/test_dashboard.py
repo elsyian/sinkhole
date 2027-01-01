@@ -110,6 +110,39 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual((status, reply["removed"]), (200, True))
         self.assertFalse(self.hole.explain("www.example.org")["blocked"])
 
+    def test_metrics(self) -> None:
+        self.hole.handle(build_query("ad.doubleclick.net"), "127.0.0.1")
+        self.hole.handle(build_query("ad.doubleclick.net"), "203.0.113.9")  # not an allowed client
+        port = self.serve()
+        status, text, resp = self.request(port, "GET", "/metrics")
+        self.assertEqual(status, 200)
+        self.assertIn("version=0.0.4", resp.getheader("Content-Type") or "")
+        self.assertIn('sinkhole_queries_total{action="blocked"} 1\n', text)
+        self.assertIn('sinkhole_queries_total{action="forwarded"} 0\n', text)
+        self.assertIn("sinkhole_refused_clients_total 1\n", text)
+        # Names and addresses would leak browsing history into the monitoring system.
+        self.assertNotIn("doubleclick", text)
+        self.assertNotIn("127.0.0.1", text)
+        self.assertEqual(
+            self.request(port, "GET", "/metrics", headers={"Host": "evil.example"})[0], 421
+        )
+
+    def test_metrics_token(self) -> None:
+        port = self.serve(TOKEN)
+        for headers, expected in (
+            ({}, 401),
+            ({"Authorization": "Bearer wrong"}, 401),
+            ({"Authorization": f"Basic {TOKEN}"}, 401),
+            ({"Authorization": f"Bearer {TOKEN}"}, 200),
+            ({"X-Sinkhole-Token": TOKEN}, 200),
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(
+                    self.request(port, "GET", "/metrics", headers=headers)[0], expected
+                )
+        bearer = {"Authorization": f"Bearer {TOKEN}"}
+        self.assertEqual(self.request(port, "GET", "/api/status", headers=bearer)[0], 401)
+
     def test_csrf_defences(self) -> None:
         port = self.serve()
         body = {"domain": "example.org"}

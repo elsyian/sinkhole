@@ -47,6 +47,7 @@ from .dnspacket import (
     truncate_response,
 )
 from .guard import ClientACL, RateLimiter
+from .metrics import QueryCounters
 from .policy import ANY_CLIENT, Policy, Verdict
 from .querylog import BLOCKED, CACHED, FAILED, FORWARDED, REFUSED, QueryLog, QueryRecord
 from .upstream import Forwarder, Upstream, UpstreamError
@@ -93,6 +94,7 @@ class Sinkhole:
         self.acl = ClientACL(config.dns.allowed_clients)
         self.limiter = RateLimiter(config.dns.rate_limit_qps, config.dns.rate_limit_burst)
         self.policy = Policy(BlocklistManager(), {}, config.quiet_hours, now)
+        self.counters = QueryCounters()
         self.missing_lists: list[str] = []
         self.started_at = clock()
         self._clock = clock
@@ -210,6 +212,7 @@ class Sinkhole:
         upstream: str | None = None,
         latency_ms: float | None = None,
     ) -> None:
+        self.counters.query(action, latency_ms)
         if self.querylog is not None and self.config.log.log_queries:
             self.querylog.log_query(
                 QueryRecord(
@@ -226,6 +229,7 @@ class Sinkhole:
 
     def _record_alert(self, alert: Alert) -> None:
         log.warning("ALERT %s %s [%s] %s", alert.client, alert.qname, alert.kind, alert.detail)
+        self.counters.alert()
         if self.querylog is not None:
             self.querylog.log_alert(alert)
 

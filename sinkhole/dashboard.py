@@ -8,6 +8,7 @@ Endpoints::
     GET  /api/alerts?limit=20    most recent alerts
     GET  /api/status             lists loaded, cache stats, uptime
     GET  /api/check?domain=x     explain a decision (same as `sinkhole check`)
+    GET  /metrics                totals in the Prometheus text format
     POST /api/allow  {"domain": "x", "remove": false}
     POST /api/block  {"domain": "x", "remove": false}
 
@@ -23,7 +24,8 @@ Security model (the dashboard can change what the whole network resolves):
   ``[dashboard] allowed_hosts``.
 * **Authentication.** If ``admin_token`` is set, every ``/api/`` request
   (reads included: the query log is sensitive) must send it in
-  ``X-Sinkhole-Token``. The page itself holds no data and loads without it;
+  ``X-Sinkhole-Token``. ``/metrics`` needs it too, and also accepts
+  ``Authorization: Bearer``, which is what Prometheus can send. The page itself holds no data and loads without it;
   open ``/?token=...`` once and the page keeps the token in session storage.
 * **XSS.** All data is inserted with ``textContent``, and a strict
   Content-Security-Policy with a per-response nonce allows only the page's
@@ -45,6 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from . import metrics
 from .blocklist import ALLOW, BLOCK
 from .policy import ANY_CLIENT
 from .querylog import QueryLog
@@ -290,12 +293,20 @@ class _Handler(BaseHTTPRequestHandler):
         offered = self.headers.get("X-Sinkhole-Token", "")
         return hmac.compare_digest(offered.encode("utf-8"), token.encode("utf-8"))
 
+    def _bearer_ok(self) -> bool:
+        scheme, _, offered = self.headers.get("Authorization", "").partition(" ")
+        token = self.server.admin_token
+        return scheme.lower() == "bearer" and hmac.compare_digest(
+            offered.strip().encode("utf-8"), token.encode("utf-8")
+        )
+
     def _guard(self, path: str) -> bool:
         """Common checks for every request. Sends the error and returns False on failure."""
         if not self._host_ok():
             self._json({"error": "unexpected Host header"}, HTTPStatus.MISDIRECTED_REQUEST)
             return False
-        if path.startswith("/api/") and not self._token_ok():
+        allowed = self._token_ok() or (path == "/metrics" and self._bearer_ok())
+        if (path.startswith("/api/") or path == "/metrics") and not allowed:
             self._json({"error": "bad or missing admin token"}, HTTPStatus.UNAUTHORIZED)
             return False
         return True
@@ -310,6 +321,9 @@ class _Handler(BaseHTTPRequestHandler):
             nonce = secrets.token_urlsafe(16)
             page = PAGE.replace("__NONCE__", nonce).encode("utf-8")
             self._send(200, page, "text/html; charset=utf-8", CSP.format(nonce=nonce))
+        elif url.path == "/metrics":
+            body = metrics.render(sinkhole).encode("utf-8")
+            self._send(200, body, metrics.CONTENT_TYPE)
         elif url.path == "/api/summary":
             minutes = self._int_param(params, "minutes", 60, 1, 24 * 60)
             self._json(qlog.summary(minutes) if qlog else {})

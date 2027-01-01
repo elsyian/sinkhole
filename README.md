@@ -294,6 +294,32 @@ flowchart LR
 | `server.py` | Bounded UDP thread pool + capped TCP listener |
 | `querylog.py` | Batched SQLite writer, stats queries, pruning |
 | `dashboard.py` | Single-page dashboard + JSON API |
+| `metrics.py` | In-memory counters and the Prometheus text format |
+
+## Prometheus metrics
+
+The dashboard port also serves `/metrics`: queries by outcome, cache hits and misses, upstream
+latency, detector alerts, refused and rate-limited clients, and the number of rules loaded.
+
+```yaml
+scrape_configs:
+  - job_name: sinkhole
+    static_configs:
+      - targets: ["192.168.1.2:8053"]
+    authorization:                   # only if admin_token is set
+      credentials: "your-admin-token"
+```
+
+To graph the share of queries blocked:
+
+```text
+sum(rate(sinkhole_queries_total{action="blocked"}[5m])) / sum(rate(sinkhole_queries_total[5m]))
+```
+
+There are no per-domain or per-client metrics on purpose, because they would copy everyone's
+browsing history into another system. Use the dashboard or `sinkhole stats` for that detail. If
+Prometheus connects by hostname rather than IP address, add the name to `allowed_hosts`. Counters
+start from zero when sinkhole restarts, which `rate()` allows for.
 
 ## Security model
 
@@ -303,7 +329,7 @@ What sinkhole defends against, and how:
 - **Cache poisoning.** Per-query `secrets`-random transaction IDs and source ports; replies must come from the exact upstream address/port, be a response to a standard query, and echo our ID and question. Junk packets are ignored (and counted) up to a cap. Truncated answers go to TCP.
 - **Being used as an amplifier.** Only `allowed_clients` networks are answered (private ranges by default) and strangers get `REFUSED` before parsing; per-client rate limiting drops floods silently; `ANY` gets a ~50-byte RFC 8482 answer; UDP answers are capped at 1232 bytes.
 - **Resource exhaustion.** Bounded UDP backlog, at most 64 TCP connections, idle timeouts, a bounded detector auto-block set, bounded rate-limiter state, and a non-blocking log queue.
-- **Dashboard attacks.** CSRF (JSON-only POSTs with a custom header, cross-site `Origin` refused), DNS rebinding (`Host` must be an IP, `localhost` or an `allowed_hosts` name), optional token on every API call, strict CSP with per-response nonces, `X-Frame-Options: DENY`, and no data inserted as HTML.
+- **Dashboard attacks.** CSRF (JSON-only POSTs with a custom header, cross-site `Origin` refused), DNS rebinding (`Host` must be an IP, `localhost` or an `allowed_hosts` name), optional token on every API call and on `/metrics`, strict CSP with per-response nonces, `X-Frame-Options: DENY`, and no data inserted as HTML.
 - **Least privilege.** systemd unit and container run unprivileged with only the ability to bind port 53, a read-only filesystem except the data directory, and sandboxing options.
 
 If you expose the dashboard on the LAN, set `admin_token` (generate one with `python -c "import secrets; print(secrets.token_urlsafe(24))"`) and open `http://192.168.1.2:8053/?token=...` once; the page keeps the token for that tab and removes it from the address bar. `sinkhole run` warns if the dashboard is reachable from the network without a token.
@@ -324,7 +350,6 @@ If you expose the dashboard on the LAN, set `admin_token` (generate one with `py
 - [ ] Conditional forwarding of `*.lan` and reverse lookups to the router, so the dashboard shows hostnames instead of IPs
 - [ ] A per-client "what is this device talking to" page
 - [ ] Optional regex rules
-- [ ] Prometheus `/metrics` endpoint
 - [ ] Public Suffix List support in the detector
 
 ## Contributing
